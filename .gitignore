@@ -13,3 +13,6 @@ storage/thumbnails/*
 !storage/thumbnails/.gitkeep
 .pytest_cache/
 .streamlit/
+.vercel
+.env*
+!.env.example

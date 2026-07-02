@@ -205,8 +205,25 @@ export const listActivities = () => apiGet("/api/activities?include_inactive=fal
 export const listAssignees = () => apiGet("/api/assignees?include_inactive=false");
 export const createProduct = (body: unknown) => apiSend("POST", "/api/products", body);
 export const createActivity = (body: unknown) => apiSend("POST", "/api/activities", body);
+export const createAssignee = (body: {
+  full_name: string;
+  email: string;
+  phone?: string;
+  role?: string;
+  preferred_language?: string;
+  notes?: string;
+}) => apiSend("POST", "/api/assignees", body);
 export const createWorkOrder = (body: unknown) => apiSend("POST", "/api/work-orders", body);
 export const sendWorkOrder = (id: number) => apiSend("POST", `/api/work-orders/${id}/send`);
+export const updateWorkOrder = (id: number, body: unknown) =>
+  apiSend("PATCH", `/api/work-orders/${id}`, body);
+export const cancelWorkOrder = (id: number) =>
+  apiSend("POST", `/api/work-orders/${id}/cancel`);
+// Mint (or rotate) a shareable completion link for manual delivery (WhatsApp/QR).
+// Works in production, unlike sendWorkOrder which only emails and never returns
+// the link. Returns { work_order_id, link, expires_at }.
+export const generateWorkOrderLink = (id: number): Promise<{ link: string; expires_at?: string }> =>
+  apiSend("POST", `/api/work-orders/${id}/link`);
 
 // ---- Review ----
 export const listReviewQueue = () => apiGet("/api/review-queue");

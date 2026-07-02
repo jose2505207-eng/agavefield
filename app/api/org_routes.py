@@ -180,10 +180,13 @@ def create_invitation(
     )
     db.commit()
     db.refresh(inv)
+    # The accept page lives on the web frontend, not the API. Prefer
+    # web_app_base_url; fall back to app_base_url only when it isn't configured.
+    invite_base = (settings.web_app_base_url or settings.app_base_url).rstrip("/")
     return InvitationCreated(
         **InvitationRead.model_validate(inv).model_dump(),
         token=raw_token,
-        accept_url=f"{settings.app_base_url.rstrip('/')}/invite/{raw_token}",
+        accept_url=f"{invite_base}/invite/{raw_token}",
     )
 
 

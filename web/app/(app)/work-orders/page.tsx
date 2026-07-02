@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ClipboardList, Plus, Send, MapPin, CalendarClock, User } from "lucide-react";
+import { ClipboardList, Plus, Send, MapPin, CalendarClock, User, Pencil, XCircle, Link2, Copy, Check } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -10,11 +10,16 @@ import { EmptyState } from "@/components/empty-state";
 import { DemoBadge } from "@/components/demo-badge";
 import {
   getWorkOrders, listActivities, listAssignees, listProducts, createWorkOrder, sendWorkOrder,
+  updateWorkOrder, cancelWorkOrder, generateWorkOrderLink,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DEMO_WORK_ORDERS } from "@/lib/demo";
 
 const OPEN = ["draft", "scheduled", "sent", "in_progress"];
+// Header fields can still be edited while the order hasn't been started/closed.
+const EDITABLE = ["draft", "scheduled", "sent"];
+// Cancelling is allowed while the order is still open (mirrors the backend guard).
+const CANCELLABLE = ["draft", "scheduled", "sent", "in_progress"];
 
 export default function WorkOrdersPage() {
   const { isDemo, loading: authLoading } = useAuth();
@@ -23,6 +28,9 @@ export default function WorkOrdersPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [assignees, setAssignees] = useState<any[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<any | null>(null);
+  const [linkFor, setLinkFor] = useState<{ id: number; link: string } | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
   async function load() {
@@ -49,11 +57,33 @@ export default function WorkOrdersPage() {
   useEffect(() => { if (!authLoading) load(); }, [authLoading, isDemo]);
 
   async function onSend(id: number) {
+    setBusyId(id);
     try {
       const r = await sendWorkOrder(id);
       setMsg({ text: `Sent to ${r.recipient || "assignee"}${r.dev_link ? ` · ${r.dev_link}` : ""}`, ok: true });
       load();
-    } catch (e: any) { setMsg({ text: e.message, ok: false }); }
+    } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
+  }
+
+  async function onCancel(id: number) {
+    if (!window.confirm("Cancel this work order? Any shared completion link will stop working.")) return;
+    setBusyId(id);
+    try {
+      await cancelWorkOrder(id);
+      setMsg({ text: "Work order cancelled", ok: true });
+      if (linkFor?.id === id) setLinkFor(null);
+      load();
+    } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
+  }
+
+  async function onGetLink(id: number) {
+    setBusyId(id);
+    try {
+      const r = await generateWorkOrderLink(id);
+      setLinkFor({ id, link: r.link });
+      setMsg({ text: "Shareable link ready — copy it below", ok: true });
+      load();
+    } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
   }
 
   return (
@@ -86,6 +116,16 @@ export default function WorkOrdersPage() {
         />
       )}
 
+      {editing && (
+        <EditWorkOrderForm
+          wo={editing}
+          assignees={assignees}
+          onCancel={() => setEditing(null)}
+          onSaved={() => { setEditing(null); setMsg({ text: "Work order updated", ok: true }); load(); }}
+          onError={(t) => setMsg({ text: t, ok: false })}
+        />
+      )}
+
       {rows === null ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <div key={i} className="h-20 animate-pulse rounded-xl border border-line bg-white" />)}</div>
       ) : rows.length === 0 ? (
@@ -94,30 +134,131 @@ export default function WorkOrdersPage() {
         <div className="space-y-3">
           {rows.map((w) => (
             <Card key={w.id ?? w.work_order_code}>
-              <CardContent className="flex items-center justify-between gap-3 py-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-ink-muted">{w.work_order_code}</span>
-                    <StatusBadge status={w.status} />
+              <CardContent className="py-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-ink-muted">{w.work_order_code}</span>
+                      <StatusBadge status={w.status} />
+                    </div>
+                    <p className="mt-1 truncate text-sm font-medium text-ink">{w.title}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+                      {w.lot_id && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Lot {w.lot_id}</span>}
+                      {w.due_date && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" />{String(w.due_date).slice(0, 10)}</span>}
+                      {w.assigned_to_email && <span className="inline-flex items-center gap-1"><User className="h-3.5 w-3.5" />{w.assigned_to_email}</span>}
+                    </div>
                   </div>
-                  <p className="mt-1 truncate text-sm font-medium text-ink">{w.title}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
-                    {w.lot_id && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Lot {w.lot_id}</span>}
-                    {w.due_date && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" />{String(w.due_date).slice(0, 10)}</span>}
-                    {w.assigned_to_email && <span className="inline-flex items-center gap-1"><User className="h-3.5 w-3.5" />{w.assigned_to_email}</span>}
-                  </div>
+                  {w.id != null && OPEN.includes(w.status) && (
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                      {EDITABLE.includes(w.status) && (
+                        <Button variant="ghost" size="sm" disabled={isDemo || busyId === w.id} onClick={() => setEditing(w)}>
+                          <Pencil className="h-4 w-4" /> Edit
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" disabled={isDemo || busyId === w.id} onClick={() => onGetLink(w.id)}>
+                        <Link2 className="h-4 w-4" /> {busyId === w.id ? "…" : "Get link"}
+                      </Button>
+                      {w.status !== "in_progress" && (
+                        <Button variant="secondary" size="sm" disabled={isDemo || busyId === w.id} onClick={() => onSend(w.id)}>
+                          <Send className="h-4 w-4" /> Send
+                        </Button>
+                      )}
+                      {CANCELLABLE.includes(w.status) && (
+                        <Button variant="ghost" size="sm" className="text-danger" disabled={isDemo || busyId === w.id} onClick={() => onCancel(w.id)}>
+                          <XCircle className="h-4 w-4" /> Cancel
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {OPEN.includes(w.status) && w.status !== "in_progress" && (
-                  <Button variant="secondary" size="sm" disabled={isDemo} onClick={() => onSend(w.id)}>
-                    <Send className="h-4 w-4" /> Send
-                  </Button>
-                )}
+                {linkFor && linkFor.id === w.id && <ShareableLink link={linkFor.link} />}
               </CardContent>
             </Card>
           ))}
         </div>
       )}
     </>
+  );
+}
+
+function ShareableLink({ link }: { link: string }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard blocked — the field is selectable as a fallback */ }
+  }
+  return (
+    <div className="mt-3 flex items-center gap-2 rounded-xl border border-agave/30 bg-agave-light p-2">
+      <input
+        readOnly
+        value={link}
+        onFocus={(e) => e.currentTarget.select()}
+        className="min-w-0 flex-1 bg-transparent px-1 text-xs text-agave-deep focus:outline-none"
+      />
+      <Button variant="secondary" size="sm" onClick={copy}>
+        {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />} {copied ? "Copied" : "Copy"}
+      </Button>
+    </div>
+  );
+}
+
+function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
+  wo: any; assignees: any[];
+  onCancel: () => void; onSaved: () => void; onError: (t: string) => void;
+}) {
+  const [title, setTitle] = useState(wo.title || "");
+  const [lot, setLot] = useState(wo.lot_id != null ? String(wo.lot_id) : "");
+  const [due, setDue] = useState(wo.due_date ? String(wo.due_date).slice(0, 10) : "");
+  const [assigneeId, setAssigneeId] = useState(wo.assigned_to_id != null ? String(wo.assigned_to_id) : "");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      const asg = assignees.find((a) => String(a.id) === assigneeId);
+      await updateWorkOrder(wo.id, {
+        title,
+        lot_id: lot ? Number(lot) : null,
+        due_date: due ? `${due}T00:00:00` : null,
+        assigned_to_id: asg?.id ?? null,
+        assigned_to_email: asg?.email ?? null,
+      });
+      onSaved();
+    } catch (e: any) { onError(e.message); } finally { setBusy(false); }
+  }
+
+  const input = "w-full rounded-xl border border-line bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-agave-ring";
+  const label = "mb-1 block text-xs font-medium text-ink-soft";
+
+  return (
+    <Card className="mb-5">
+      <CardContent className="py-5">
+        <p className="mb-4 text-sm font-medium text-ink">Edit {wo.work_order_code}</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2"><label className={label}>Title</label>
+            <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} /></div>
+          <div><label className={label}>Lot ID</label>
+            <input className={input} value={lot} onChange={(e) => setLot(e.target.value)} type="number" /></div>
+          <div><label className={label}>Due date</label>
+            <input className={input} value={due} onChange={(e) => setDue(e.target.value)} type="date" /></div>
+          <div className="sm:col-span-2"><label className={label}>Assign to</label>
+            <select className={input} value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+              <option value="">(unassigned)</option>
+              {assignees.map((a) => <option key={a.id} value={a.id}>{a.full_name} — {a.email}</option>)}
+            </select></div>
+        </div>
+        <p className="mt-3 text-xs text-ink-muted">
+          Checklist items and their locked carbon factors aren&apos;t editable — duplicate the order to change those.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+          <Button disabled={!title || busy} onClick={submit}>{busy ? "Saving…" : "Save changes"}</Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

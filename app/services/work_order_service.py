@@ -318,6 +318,37 @@ def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None
     }
 
 
+# Statuses past the point of no return: work is already submitted/closed, so the
+# order can no longer be cancelled (audit integrity — history is preserved).
+_TERMINAL_STATUSES = {"submitted", "approved", "completed", "cancelled"}
+
+
+def cancel_work_order(db: Session, work_order_id: int, actor: Optional[str] = None) -> Optional[dict]:
+    """Cancel an open work order and invalidate any outstanding completion link.
+
+    Allowed while the order is still open (draft/scheduled/sent/in_progress).
+    Refused once it has been submitted or closed. Returns a small result dict,
+    ``{"error": "not_cancellable"}`` for a terminal order, or None when missing.
+    """
+    wo = db.get(WorkOrder, work_order_id)
+    if not wo or wo.deleted_at is not None:
+        return None
+    if wo.status in _TERMINAL_STATUSES:
+        return {"error": "not_cancellable", "status": wo.status}
+    old_status = wo.status
+    wo.status = "cancelled"
+    # Kill any live completion link so a worker can't submit against a dead order.
+    wo.secure_access_token_hash = None
+    wo.secure_link_expires_at = None
+    db.flush()
+    audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="cancel",
+                      old_values={"status": old_status}, new_values={"status": "cancelled"},
+                      changed_by=actor)
+    _timeline(db, wo, "work_order_cancelled", f"Work order {wo.work_order_code} cancelled", actor)
+    db.flush()
+    return {"work_order_id": wo.id, "status": "cancelled"}
+
+
 def find_by_token(db: Session, raw_token: str) -> Optional[WorkOrder]:
     """Resolve a (still-valid) work order from a raw completion token."""
     th = hash_token(raw_token)

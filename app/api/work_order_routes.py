@@ -61,11 +61,29 @@ def create_work_order(payload: WorkOrderCreate, db: Session = Depends(get_db)):
 
 @router.patch("/{work_order_id}", response_model=WorkOrderRead)
 def update_work_order(work_order_id: int, payload: WorkOrderUpdate, db: Session = Depends(get_db)):
-    wo = work_order_service.update_work_order(db, work_order_id, payload.model_dump(exclude_none=True))
-    if not wo:
+    existing = work_order_service.get_work_order(db, work_order_id)
+    if not existing or existing.deleted_at is not None:
         raise HTTPException(404, "Work order not found")
+    # Integrity: a submitted/approved/completed/cancelled order is closed history
+    # and must not be silently edited. Use cancel/duplicate instead.
+    if existing.status in work_order_service._TERMINAL_STATUSES:
+        raise HTTPException(409, f"Cannot edit a {existing.status} work order")
+    wo = work_order_service.update_work_order(db, work_order_id, payload.model_dump(exclude_none=True))
     db.commit()
     db.refresh(wo)
+    return wo
+
+
+@router.post("/{work_order_id}/cancel", response_model=WorkOrderRead)
+def cancel_work_order(work_order_id: int, db: Session = Depends(get_db)):
+    """Cancel an open work order and invalidate any outstanding completion link."""
+    result = work_order_service.cancel_work_order(db, work_order_id)
+    if result is None:
+        raise HTTPException(404, "Work order not found")
+    if result.get("error") == "not_cancellable":
+        raise HTTPException(409, f"Cannot cancel a {result['status']} work order")
+    db.commit()
+    wo = work_order_service.get_work_order(db, work_order_id)
     return wo
 
 

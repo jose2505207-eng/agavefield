@@ -10,7 +10,7 @@ import { EmptyState } from "@/components/empty-state";
 import { DemoBadge } from "@/components/demo-badge";
 import {
   listProducts, listActivities, listAssignees, importCatalogCsv,
-  createProduct, createActivity,
+  createProduct, createActivity, createAssignee,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -65,11 +65,13 @@ export default function CatalogsPage() {
     { key: "assignees", label: "Assignees", icon: Users },
   ];
   const canImport = tab !== "assignees" && !isDemo;
-  const canCreate = tab !== "assignees" && !isDemo;
+  const canCreate = !isDemo;
+  const createLabel = tab === "activities" ? "activity" : tab === "assignees" ? "assignee" : "product";
 
-  async function onCreated(kind: "product" | "activity") {
+  async function onCreated(kind: "product" | "activity" | "assignee") {
     setShowForm(false);
-    setMsg({ text: `${kind === "product" ? "Product" : "Activity"} added to the catalog`, ok: true });
+    const label = kind.charAt(0).toUpperCase() + kind.slice(1);
+    setMsg({ text: `${label} ${kind === "assignee" ? "added" : "added to the catalog"}`, ok: true });
     await load();
   }
 
@@ -83,7 +85,7 @@ export default function CatalogsPage() {
             {isDemo && <DemoBadge />}
             {canCreate && (
               <Button variant="secondary" onClick={() => setShowForm((s) => !s)}>
-                <Plus className="h-4 w-4" /> Add {tab === "activities" ? "activity" : "product"}
+                <Plus className="h-4 w-4" /> Add {createLabel}
               </Button>
             )}
             {canImport && (
@@ -136,6 +138,9 @@ export default function CatalogsPage() {
       )}
       {showForm && tab === "activities" && (
         <AddActivityForm onCancel={() => setShowForm(false)} onCreated={() => onCreated("activity")} onError={(t) => setMsg({ text: t, ok: false })} />
+      )}
+      {showForm && tab === "assignees" && (
+        <AddAssigneeForm onCancel={() => setShowForm(false)} onCreated={() => onCreated("assignee")} onError={(t) => setMsg({ text: t, ok: false })} />
       )}
 
       {tab === "products" && <ProductsTable rows={products} />}
@@ -287,6 +292,60 @@ function AddActivityForm({ onCancel, onCreated, onError }: {
   );
 }
 
+const ASSIGNEE_ROLES = ["field_worker", "supervisor", "agronomist", "admin", "other"];
+
+function AddAssigneeForm({ onCancel, onCreated, onError }: {
+  onCancel: () => void; onCreated: () => void; onError: (t: string) => void;
+}) {
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [role, setRole] = useState("field_worker");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      await createAssignee({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        phone: phone.trim() || undefined,
+        role,
+      });
+      onCreated();
+    } catch (e: any) { onError(e.message); } finally { setBusy(false); }
+  }
+
+  const canSave = fullName.trim() && email.trim() && !busy;
+
+  return (
+    <Card className="mb-5">
+      <CardContent className="py-5">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div><label className={fieldLabel}>Full name</label>
+            <input className={fieldInput} value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. María López" /></div>
+          <div><label className={fieldLabel}>Email</label>
+            <input className={fieldInput} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="worker@ranch.mx" /></div>
+          <div><label className={fieldLabel}>Phone</label>
+            <input className={fieldInput} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(optional)" /></div>
+          <div><label className={fieldLabel}>Role</label>
+            <select className={fieldInput} value={role} onChange={(e) => setRole(e.target.value)}>
+              {ASSIGNEE_ROLES.map((r) => <option key={r} value={r}>{r.replace("_", " ")}</option>)}
+            </select></div>
+        </div>
+        <p className="mt-3 text-xs text-ink-muted">
+          Assignees are the field people you send work orders to. An email is required so
+          the work-order completion link can reach them.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+          <Button disabled={!canSave} onClick={submit}>{busy ? "Saving…" : "Save assignee"}</Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function Loading() {
   return <div className="space-y-2">{[0, 1, 2].map((i) => <div key={i} className="h-12 animate-pulse rounded-xl border border-line bg-white" />)}</div>;
 }
@@ -344,7 +403,7 @@ function ActivitiesTable({ rows }: { rows: any[] | null }) {
 function AssigneesTable({ rows }: { rows: any[] | null }) {
   if (rows === null) return <Loading />;
   if (rows.length === 0)
-    return <EmptyState icon={Users} title="No assignees yet" description="Field workers and supervisors you assign work orders to will appear here." />;
+    return <EmptyState icon={Users} title="No assignees yet" description="Add the field workers and supervisors you send work orders to with the “Add assignee” button — they'll then show up in the work-order Assign-to list." />;
   return (
     <Card>
       <CardContent className="divide-y divide-line p-0">

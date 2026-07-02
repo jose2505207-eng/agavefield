@@ -124,3 +124,31 @@ def test_generate_link_rotates_token(db):
     # Re-generating rotates the token: the old link stops working.
     assert work_order_service.find_by_token(db, first["token"]) is None
     assert work_order_service.find_by_token(db, second["token"]).id == wo.id
+
+
+def test_cancel_work_order_sets_status_and_kills_link(db):
+    a = _activity(db)
+    wo = work_order_service.create_work_order(db, {"title": "Cancel me"}, [{"activity_id": a.id}])
+    db.commit()
+    minted = work_order_service.generate_link(db, wo.id)
+    db.commit()
+    # Live link resolves before cancellation.
+    assert work_order_service.find_by_token(db, minted["token"]).id == wo.id
+    result = work_order_service.cancel_work_order(db, wo.id, actor="admin")
+    db.commit()
+    assert result["status"] == "cancelled"
+    refreshed = db.get(WorkOrder, wo.id)
+    assert refreshed.status == "cancelled"
+    # Outstanding completion link is invalidated so a worker can't submit.
+    assert work_order_service.find_by_token(db, minted["token"]) is None
+    assert "cancel" in [l.action for l in audit_service.history(db, "work_order", wo.id)]
+
+
+def test_cannot_cancel_terminal_work_order(db):
+    a = _activity(db)
+    wo = work_order_service.create_work_order(db, {"title": "Done"}, [{"activity_id": a.id}])
+    wo.status = "completed"
+    db.commit()
+    result = work_order_service.cancel_work_order(db, wo.id)
+    assert result == {"error": "not_cancellable", "status": "completed"}
+    assert db.get(WorkOrder, wo.id).status == "completed"
