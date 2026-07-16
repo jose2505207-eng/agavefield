@@ -45,13 +45,14 @@ def caption_has_urgent_terms(caption: Optional[str]) -> bool:
     return any(term in low for term in URGENT_TERMS)
 
 
-def _repeated_medium_in_lot(db: Session, lot_id: Optional[int]) -> bool:
+def _repeated_medium_in_lot(db: Session, lot_id: Optional[int], organization_id: int) -> bool:
     if not lot_id:
         return False
     since = datetime.utcnow() - timedelta(days=REPEAT_WINDOW_DAYS)
     count = (
         db.query(FieldObservation)
         .filter(
+            FieldObservation.organization_id == organization_id,
             FieldObservation.lot_id == lot_id,
             FieldObservation.severity == "medium",
             FieldObservation.observed_at >= since,
@@ -81,7 +82,7 @@ def evaluate_rules(
     if caption_has_urgent_terms(caption):
         return True, "Caption contains urgent terms"
 
-    if _repeated_medium_in_lot(db, observation.lot_id):
+    if _repeated_medium_in_lot(db, observation.lot_id, observation.organization_id):
         return True, (
             f"{REPEAT_THRESHOLD}+ medium-severity observations in this lot "
             f"within {REPEAT_WINDOW_DAYS} days"
@@ -103,6 +104,7 @@ def _in_cooldown(db: Session, observation: FieldObservation) -> bool:
         db.query(Escalation)
         .join(FieldObservation, Escalation.observation_id == FieldObservation.id)
         .filter(
+            Escalation.organization_id == observation.organization_id,
             Escalation.status == "sent",
             Escalation.created_at >= cutoff,
         )
@@ -191,6 +193,7 @@ def maybe_escalate(
 
     channel, recipient, _ = attempts[0]
     esc = Escalation(
+        organization_id=observation.organization_id,  # tenant from the parent row
         observation_id=observation.id,
         channel=channel,
         recipient=recipient,
@@ -209,6 +212,7 @@ def maybe_escalate(
 
     notification_service.create_alert(
         db,
+        organization_id=observation.organization_id,
         title=f"Escalation: {reason or 'field alert'}",
         message=body,
         severity=observation.severity,

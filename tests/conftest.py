@@ -9,7 +9,8 @@ import os
 import tempfile
 
 # --- must run before importing app.* ---
-_TMP_DB = os.path.join(tempfile.gettempdir(), "agave_test.db")
+# Per-process DB file so parallel pytest invocations never clobber each other.
+_TMP_DB = os.path.join(tempfile.gettempdir(), f"agave_test_{os.getpid()}.db")
 if os.path.exists(_TMP_DB):
     os.remove(_TMP_DB)
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP_DB}"

@@ -47,8 +47,10 @@ def generate_change_summary(before: dict, after: dict) -> str:
     )
 
 
-def compare_passport_photos(db: Session, passport_id: int) -> Optional[dict]:
-    photos = passport_service.get_photos(db, passport_id)
+def compare_passport_photos(
+    db: Session, passport_id: int, *, organization_id: int
+) -> Optional[dict]:
+    photos = passport_service.get_photos(db, passport_id, organization_id=organization_id)
     history = [_photo_dict(p) for p in photos]
     if len(photos) < 2:
         return {

@@ -3,6 +3,8 @@
 Aggregates the last 7 days (configurable window) by farm / lot / zone / all and
 returns a structured payload the dashboard can render, including image
 thumbnails. Reports can optionally be persisted to ``weekly_reports``.
+
+All aggregates are tenant-scoped by the required ``organization_id``.
 """
 from __future__ import annotations
 
@@ -21,7 +23,6 @@ from app.models.database import (
     Task,
     WeeklyReport,
 )
-from app.services import task_service
 
 logger = logging.getLogger("agave.report")
 
@@ -39,6 +40,7 @@ def _scope_filter(stmt, scope_type: str, scope_id: Optional[int]):
 def generate_weekly_report(
     db: Session,
     *,
+    organization_id: int,
     scope_type: str = "all",
     scope_id: Optional[int] = None,
     days: int = 7,
@@ -47,7 +49,10 @@ def generate_weekly_report(
     period_end = datetime.utcnow()
     period_start = period_end - timedelta(days=days)
 
-    stmt = select(FieldObservation).where(FieldObservation.observed_at >= period_start)
+    stmt = select(FieldObservation).where(
+        FieldObservation.organization_id == organization_id,
+        FieldObservation.observed_at >= period_start,
+    )
     stmt = _scope_filter(stmt, scope_type, scope_id)
     observations = list(db.execute(stmt).scalars().all())
 
@@ -58,20 +63,31 @@ def generate_weekly_report(
     # High-risk zones from passports.
     high_risk = list(
         db.execute(
-            select(AgavePassport).where(AgavePassport.risk_level.in_(("high", "critical")))
+            select(AgavePassport).where(
+                AgavePassport.organization_id == organization_id,
+                AgavePassport.risk_level.in_(("high", "critical")),
+            )
         )
         .scalars()
         .all()
     )
 
-    all_tasks = list(db.execute(select(Task)).scalars().all())
+    all_tasks = list(
+        db.execute(
+            select(Task).where(Task.organization_id == organization_id)
+        ).scalars().all()
+    )
     open_tasks = [t for t in all_tasks if t.status in ("open", "in_progress")]
     completed_tasks = [t for t in all_tasks if t.status == "completed"]
-    overdue = task_service.overdue_tasks(db)
+    # Computed locally over the org-scoped rows (task_service.overdue_tasks is
+    # not tenant-parameterized here on purpose — one query instead of two).
+    now = datetime.utcnow()
+    overdue = [t for t in open_tasks if t.due_date is not None and t.due_date < now]
 
     corrections = list(
         db.execute(
             select(HumanValidation).where(
+                HumanValidation.organization_id == organization_id,
                 HumanValidation.created_at >= period_start,
                 HumanValidation.status == "corrected",
             )
@@ -115,6 +131,7 @@ def generate_weekly_report(
 
     if persist:
         report = WeeklyReport(
+            organization_id=organization_id,
             scope_type=scope_type,
             scope_id=scope_id,
             period_start=period_start,
@@ -140,8 +157,17 @@ def _weather_warnings(observations: list[FieldObservation]) -> list[str]:
     return list(dict.fromkeys(warnings))[:10]  # dedupe, cap
 
 
-def latest_report(db: Session, scope_type: str = "all", scope_id: Optional[int] = None) -> Optional[dict]:
-    stmt = select(WeeklyReport).where(WeeklyReport.scope_type == scope_type)
+def latest_report(
+    db: Session,
+    scope_type: str = "all",
+    scope_id: Optional[int] = None,
+    *,
+    organization_id: int,
+) -> Optional[dict]:
+    stmt = select(WeeklyReport).where(
+        WeeklyReport.organization_id == organization_id,
+        WeeklyReport.scope_type == scope_type,
+    )
     if scope_id is not None:
         stmt = stmt.where(WeeklyReport.scope_id == scope_id)
     stmt = stmt.order_by(WeeklyReport.created_at.desc()).limit(1)

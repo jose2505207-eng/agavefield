@@ -102,6 +102,7 @@ def get_provider(channel: str) -> NotificationProvider:
 def create_alert(
     db: Session,
     *,
+    organization_id: int,
     title: str,
     message: str,
     severity: str = "medium",
@@ -128,6 +129,7 @@ def create_alert(
         logger.warning("Provider %s failed: %s", channel, exc)
 
     alert = Alert(
+        organization_id=organization_id,
         passport_id=passport_id,
         observation_id=observation_id,
         recipient=recipient,

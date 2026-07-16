@@ -15,10 +15,12 @@ import requests
 import streamlit as st
 
 API_BASE_URL = os.environ.get("API_BASE_URL", "http://localhost:8000")
-# Sent as X-API-Key so the dashboard works when the API enforces RBAC (prod).
-# Leave unset for local/open mode. Use an admin/agronomist key for full access.
+# Machine auth: the dashboard is a script, so it sends X-API-Key plus
+# X-Organization-Id (humans use per-user session tokens instead). Set both in
+# the Streamlit env/secrets; ORGANIZATION_ID defaults to "1".
 API_KEY = os.environ.get("API_KEY", "")
-_HEADERS = {"X-API-Key": API_KEY} if API_KEY else {}
+ORGANIZATION_ID = os.environ.get("ORGANIZATION_ID", "1")
+_HEADERS = {"X-API-Key": API_KEY, "X-Organization-Id": ORGANIZATION_ID} if API_KEY else {}
 
 st.set_page_config(page_title="Agave Field Copilot", page_icon="🌵", layout="wide")
 

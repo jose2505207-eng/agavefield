@@ -454,7 +454,7 @@ def register_new_tenant(
     audit_service.log(
         db, entity_type="organization", entity_id=org.id, action="org_created",
         new_values={"name": org.name, "slug": org.slug, "admin_username": username},
-        changed_by=username,
+        organization_id=org.id, changed_by=username, changed_by_user_id=user.id,
     )
     db.flush()
     return {
@@ -503,7 +503,7 @@ def create_member(
         db, entity_type="organization_member", entity_id=member.id,
         action="member_created",
         new_values={"role": role, "data_scope": member.data_scope, **perms},
-        changed_by=actor,
+        organization_id=organization_id, changed_by=actor,
     )
     db.flush()
     return member
@@ -551,7 +551,7 @@ def update_member(
         old_values=old,
         new_values={"role": member.role, "data_scope": member.data_scope,
                     **permission_dict(member)},
-        changed_by=actor,
+        organization_id=member.organization_id, changed_by=actor,
     )
     db.flush()
     return member
@@ -565,9 +565,18 @@ def deactivate_member(
         return None
     member.is_active = False
     db.flush()
+    # Deactivation must take effect NOW: revoke the user's live sessions so the
+    # next request re-resolves (and is refused by tenant_context — a user with
+    # only inactive memberships never falls back to legacy permissions).
+    revoked = 0
+    user = db.get(AppUser, member.app_user_id)
+    if user is not None:
+        revoked = auth_service.revoke_all_for_user(db, user.username)
     audit_service.log(
         db, entity_type="organization_member", entity_id=member.id,
-        action="member_deactivated", changed_by=actor,
+        action="member_deactivated",
+        new_values={"revoked_sessions": revoked},
+        organization_id=member.organization_id, changed_by=actor,
     )
     db.flush()
     return member
@@ -581,6 +590,160 @@ def list_members(db: Session, organization_id: int) -> list[OrganizationMember]:
             .order_by(OrganizationMember.id.asc())
         ).scalars().all()
     )
+
+
+# --------------------------------------------------------------------------- #
+# User management (admin-created accounts, Phase 1 pinned API contract)
+# --------------------------------------------------------------------------- #
+# Org role -> legacy web role label on the AppUser. Authoritative permissions
+# live on the membership; this only keeps the legacy label coherent.
+_ORG_ROLE_TO_WEB = {"admin": "admin", "auditor": "reviewer"}
+
+
+def _web_role_for(org_role: str) -> str:
+    return _ORG_ROLE_TO_WEB.get(org_role, "agronomist")
+
+
+def create_org_user(
+    db: Session,
+    *,
+    organization_id: int,
+    username: str,
+    password: str,
+    role: str,
+    full_name: Optional[str] = None,
+    email: Optional[str] = None,
+    data_scope: Optional[str] = None,
+    actor: Optional[str] = None,
+    actor_user_id: Optional[int] = None,
+) -> dict:
+    """Admin-creates an AppUser + OrganizationMember inside ``organization_id``.
+
+    Returns ``{"ok": True, "user_id", "member_id", "username", "role"}`` or
+    ``{"ok": False, "reason": ...}``. Audit-logged with the acting user.
+    """
+    username = (username or "").strip()
+    if not username:
+        return {"ok": False, "reason": "username_required"}
+    if not password or len(password) < 8:
+        return {"ok": False, "reason": "weak_password"}
+    if role not in ROLES:
+        return {"ok": False, "reason": "invalid_role"}
+    if data_scope is not None and data_scope not in DATA_SCOPES:
+        return {"ok": False, "reason": "invalid_data_scope"}
+    if auth_service.get_user(db, username) is not None:
+        return {"ok": False, "reason": "username_taken"}
+
+    user = AppUser(
+        username=username,
+        password_hash=auth_service.hash_password(password),
+        full_name=full_name or username.title(),
+        role=_web_role_for(role),
+        is_demo=False,
+        organization_id=organization_id,
+        email=(email or None),
+    )
+    db.add(user)
+    db.flush()
+    member = create_member(
+        db,
+        organization_id=organization_id,
+        app_user_id=user.id,
+        role=role,
+        data_scope=data_scope,
+        actor=actor,
+    )
+    audit_service.log(
+        db, entity_type="app_user", entity_id=user.id, action="user_created",
+        new_values={"username": username, "role": member.role,
+                    "data_scope": member.data_scope, "member_id": member.id},
+        organization_id=organization_id, changed_by=actor,
+        changed_by_user_id=actor_user_id,
+    )
+    db.flush()
+    return {"ok": True, "user_id": user.id, "member_id": member.id,
+            "username": username, "role": member.role}
+
+
+def get_org_user(db: Session, user_id: int, *, organization_id: int) -> Optional[AppUser]:
+    """Fetch an AppUser by pk, then verify it belongs to ``organization_id``.
+
+    Belonging = any membership row in the org (active or not — a deactivated
+    member must still be force-logout-able) OR it is the user's home org.
+    A cross-org id returns None so the route answers 404 (never 403)."""
+    user = db.get(AppUser, user_id)
+    if user is None:
+        return None
+    if user.organization_id == organization_id:
+        return user
+    member = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.app_user_id == user_id,
+            OrganizationMember.organization_id == organization_id,
+        )
+    ).scalars().first()
+    return user if member else None
+
+
+def deactivate_org_user(
+    db: Session,
+    user_id: int,
+    *,
+    organization_id: int,
+    actor: Optional[str] = None,
+    actor_user_id: Optional[int] = None,
+) -> Optional[dict]:
+    """Deactivate the account, deactivate its memberships in THIS org, and
+    revoke every live session. Returns None when the user is not in the org."""
+    user = get_org_user(db, user_id, organization_id=organization_id)
+    if user is None:
+        return None
+    user.is_active = False
+    memberships = db.execute(
+        select(OrganizationMember).where(
+            OrganizationMember.app_user_id == user.id,
+            OrganizationMember.organization_id == organization_id,
+            OrganizationMember.is_active.is_(True),
+        )
+    ).scalars().all()
+    for m in memberships:
+        m.is_active = False
+    db.flush()
+    revoked = auth_service.revoke_all_for_user(db, user.username)
+    audit_service.log(
+        db, entity_type="app_user", entity_id=user.id, action="user_deactivated",
+        old_values={"is_active": True},
+        new_values={"is_active": False, "revoked_sessions": revoked,
+                    "deactivated_member_ids": [m.id for m in memberships]},
+        organization_id=organization_id, changed_by=actor,
+        changed_by_user_id=actor_user_id,
+    )
+    db.flush()
+    return {"ok": True, "revoked_sessions": revoked}
+
+
+def force_logout_org_user(
+    db: Session,
+    user_id: int,
+    *,
+    organization_id: int,
+    actor: Optional[str] = None,
+    actor_user_id: Optional[int] = None,
+) -> Optional[dict]:
+    """Revoke all of the user's sessions (account stays active). Returns None
+    when the user is not in the org."""
+    user = get_org_user(db, user_id, organization_id=organization_id)
+    if user is None:
+        return None
+    revoked = auth_service.revoke_all_for_user(db, user.username)
+    audit_service.log(
+        db, entity_type="app_user", entity_id=user.id, action="user_force_logout",
+        new_values={"revoked_sessions": revoked},
+        organization_id=organization_id, changed_by=actor,
+        changed_by_user_id=actor_user_id,
+    )
+    db.flush()
+    return {"ok": True, "revoked_sessions": revoked}
 
 
 # --------------------------------------------------------------------------- #
@@ -669,7 +832,8 @@ def create_invitation(
         new_values={"role": role, "data_scope": inv.invited_data_scope,
                     "email": inv.invited_email, "max_uses": inv.max_uses,
                     "verification_required": inv.verification_code_hash is not None},
-        changed_by=actor,
+        organization_id=organization_id, changed_by=actor,
+        changed_by_user_id=created_by_user_id,
     )
     db.flush()
     return inv, raw_token
@@ -729,7 +893,7 @@ def revoke_invitation(
         db.flush()
         audit_service.log(
             db, entity_type="invitation", entity_id=inv.id, action="invite_revoked",
-            changed_by=actor,
+            organization_id=inv.organization_id, changed_by=actor,
         )
         db.flush()
     return inv
@@ -835,7 +999,8 @@ def accept_invitation(
         new_values={"username": username, "member_id": member.id,
                     "email_bound": bool(invited_email),
                     "email_verified": email_verified},
-        changed_by=username,
+        organization_id=inv.organization_id, changed_by=username,
+        changed_by_user_id=user.id,
     )
     db.flush()
     return {"ok": True, "member_id": member.id, "username": username,

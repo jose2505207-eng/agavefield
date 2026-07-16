@@ -11,9 +11,15 @@ from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.rbac import current_membership, current_user, require_permission
+from app.api.rbac import (
+    current_membership,
+    current_user,
+    require_ctx_permission,
+    require_permission,
+)
 from app.config import settings
 from app.db import get_db
 from app.models.operations import (
@@ -33,6 +39,7 @@ from app.models.rbac_schemas import (
     MemberWithUser,
 )
 from app.services import auth_service, rbac_service
+from app.services.tenancy import TenantContext
 
 router = APIRouter(prefix="/api/org", tags=["organization"])
 
@@ -143,6 +150,91 @@ def deactivate_member(
     db.commit()
     db.refresh(member)
     return _member_with_user(db, member)
+
+
+# --------------------------------------------------------------------------- #
+# User management (Phase 1 pinned API contract). Uses tenant_context so both
+# org admins (session) and machine callers (key + org header) can manage users;
+# the org ALWAYS comes from the resolved context, never from the client body.
+# Schemas live inline: app/models/rbac_schemas.py is shared/frozen this phase.
+# --------------------------------------------------------------------------- #
+class OrgUserCreate(BaseModel):
+    username: str
+    password: str
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    role: str
+    data_scope: Optional[str] = None
+
+
+class OrgUserCreated(BaseModel):
+    user_id: int
+    member_id: int
+    username: str
+    role: str
+
+
+class SessionActionOut(BaseModel):
+    ok: bool
+    revoked_sessions: int
+
+
+@router.post("/users", response_model=OrgUserCreated, status_code=201)
+def create_org_user(
+    payload: OrgUserCreate,
+    ctx: TenantContext = Depends(require_ctx_permission("can_manage_members")),
+    db: Session = Depends(get_db),
+):
+    result = rbac_service.create_org_user(
+        db,
+        organization_id=ctx.organization_id,
+        username=payload.username,
+        password=payload.password,
+        role=payload.role,
+        full_name=payload.full_name,
+        email=payload.email,
+        data_scope=payload.data_scope,
+        actor=ctx.username,
+        actor_user_id=ctx.user_id,
+    )
+    if not result.get("ok"):
+        reason = result.get("reason", "invalid")
+        status = 409 if reason == "username_taken" else 400
+        raise HTTPException(status, f"User creation failed: {reason}")
+    db.commit()
+    return result
+
+
+@router.post("/users/{user_id}/deactivate", response_model=SessionActionOut)
+def deactivate_org_user(
+    user_id: int,
+    ctx: TenantContext = Depends(require_ctx_permission("can_manage_members")),
+    db: Session = Depends(get_db),
+):
+    result = rbac_service.deactivate_org_user(
+        db, user_id, organization_id=ctx.organization_id,
+        actor=ctx.username, actor_user_id=ctx.user_id,
+    )
+    if result is None:
+        raise HTTPException(404, "User not found")
+    db.commit()
+    return result
+
+
+@router.post("/users/{user_id}/force-logout", response_model=SessionActionOut)
+def force_logout_org_user(
+    user_id: int,
+    ctx: TenantContext = Depends(require_ctx_permission("can_manage_members")),
+    db: Session = Depends(get_db),
+):
+    result = rbac_service.force_logout_org_user(
+        db, user_id, organization_id=ctx.organization_id,
+        actor=ctx.username, actor_user_id=ctx.user_id,
+    )
+    if result is None:
+        raise HTTPException(404, "User not found")
+    db.commit()
+    return result
 
 
 # --------------------------------------------------------------------------- #

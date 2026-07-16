@@ -20,6 +20,7 @@ from app.integrations import telegram_client
 from app.models.database import FieldObservation
 from app.models.schemas import HermesInput
 from app.services import image_service, observation_service
+from app.services.tenancy import intake_org_id
 
 logger = logging.getLogger("agave.api.telegram")
 router = APIRouter(tags=["webhooks"])
@@ -40,6 +41,7 @@ def _process_photo(
     latitude: Optional[float],
     longitude: Optional[float],
     ts: Optional[datetime],
+    organization_id: int,
 ) -> None:
     """Background worker: download -> store -> Hermes -> reply."""
     try:
@@ -52,7 +54,10 @@ def _process_photo(
         needs_note = False
         with session_scope() as db:
             user = observation_service.get_or_create_user(
-                db, telegram_user_id=telegram_user_id, full_name=full_name
+                db,
+                organization_id=organization_id,
+                telegram_user_id=telegram_user_id,
+                full_name=full_name,
             )
             if settings.enable_ai_image_analysis:
                 # Version 2+ AI path (disabled by default).
@@ -68,6 +73,7 @@ def _process_photo(
                         longitude=longitude,
                         timestamp=ts,
                     ),
+                    organization_id=organization_id,
                 )
                 reply = result.reply_text
                 keyboard = telegram_client.build_action_keyboard(result.observation.id)
@@ -76,6 +82,7 @@ def _process_photo(
                 # NO LLM/CV is invoked.
                 obs = observation_service.create_evidence_record(
                     db,
+                    organization_id=organization_id,
                     manual_note=caption,
                     image_url=stored.image_url,
                     thumbnail_url=stored.thumbnail_url,
@@ -104,7 +111,7 @@ def _process_photo(
         telegram_client.send_message(chat_id, "⚠️ Something went wrong analyzing that photo.")
 
 
-def _handle_callback(callback: dict) -> None:
+def _handle_callback(callback: dict, organization_id: int) -> None:
     data = callback.get("data", "")
     cq_id = callback.get("id")
     chat_id = callback.get("message", {}).get("chat", {}).get("id")
@@ -117,7 +124,8 @@ def _handle_callback(callback: dict) -> None:
             event_type, oid = parts[1], int(parts[2])
             with session_scope() as db:
                 obs = db.get(FieldObservation, oid)
-                if obs:
+                # Cross-org ids look nonexistent: only mutate intake-org rows.
+                if obs and obs.organization_id == organization_id:
                     obs.event_type = event_type
             label = event_type.replace("_", " ")
             ack = f"Event: {label}"
@@ -126,7 +134,7 @@ def _handle_callback(callback: dict) -> None:
             oid = int(parts[1])
             with session_scope() as db:
                 obs = db.get(FieldObservation, oid)
-                if obs:
+                if obs and obs.organization_id == organization_id:
                     obs.follow_up_needed = True
                     obs.review_status = "needs_followup"
             ack = "Flagged for follow-up"
@@ -152,11 +160,15 @@ def _handle_callback(callback: dict) -> None:
         telegram_client.send_message(chat_id, msg)
 
 
-def _attach_note(telegram_user_id: str, text: str, chat_id) -> None:
+def _attach_note(telegram_user_id: str, text: str, chat_id, organization_id: int) -> None:
     """Treat a plain text reply as the manual note for the latest note-less record."""
     with session_scope() as db:
-        user = observation_service.get_or_create_user(db, telegram_user_id=telegram_user_id)
-        obs = observation_service.latest_note_pending_record(db, user.id)
+        user = observation_service.get_or_create_user(
+            db, organization_id=organization_id, telegram_user_id=telegram_user_id
+        )
+        obs = observation_service.latest_note_pending_record(
+            db, user.id, organization_id=organization_id
+        )
         if not obs:
             telegram_client.send_message(
                 chat_id,
@@ -170,11 +182,17 @@ def _attach_note(telegram_user_id: str, text: str, chat_id) -> None:
     telegram_client.send_message(chat_id, f"✍️ Note saved to record #{oid}. Thank you.")
 
 
-def _attach_location(telegram_user_id: str, latitude: float, longitude: float, chat_id) -> None:
+def _attach_location(
+    telegram_user_id: str, latitude: float, longitude: float, chat_id, organization_id: int
+) -> None:
     """Attach a shared location to the user's most recent un-located observation."""
     with session_scope() as db:
-        user = observation_service.get_or_create_user(db, telegram_user_id=telegram_user_id)
-        obs = observation_service.latest_unlocated_observation(db, user.id)
+        user = observation_service.get_or_create_user(
+            db, organization_id=organization_id, telegram_user_id=telegram_user_id
+        )
+        obs = observation_service.latest_unlocated_observation(
+            db, user.id, organization_id=organization_id
+        )
         if not obs:
             telegram_client.send_message(
                 chat_id,
@@ -205,9 +223,18 @@ async def telegram_webhook(
 
     update = await request.json()
 
+    # Machine intake: resolve the owning organization ONCE per request. If no
+    # organization exists at all, ack the webhook (Telegram would retry a 5xx
+    # forever) and drop the update with a logged warning.
+    with session_scope() as db:
+        organization_id = intake_org_id(db)
+    if organization_id is None:
+        logger.warning("Telegram webhook received but no organization exists; update dropped")
+        return {"ok": True}
+
     # Button callbacks.
     if "callback_query" in update:
-        _handle_callback(update["callback_query"])
+        _handle_callback(update["callback_query"], organization_id)
         return {"ok": True}
 
     message = update.get("message") or update.get("edited_message") or {}
@@ -237,6 +264,7 @@ async def telegram_webhook(
             latitude,
             longitude,
             ts,
+            organization_id,
         )
         if settings.telegram_webhook_sync:
             # Serverless-safe: finish processing before returning 200 so the work
@@ -250,18 +278,20 @@ async def telegram_webhook(
         # A shared location (from the one-tap button) — attach it to the user's
         # most recent observation that still lacks coordinates.
         if settings.telegram_webhook_sync:
-            _attach_location(telegram_user_id, latitude, longitude, chat_id)
+            _attach_location(telegram_user_id, latitude, longitude, chat_id, organization_id)
         else:
-            background.add_task(_attach_location, telegram_user_id, latitude, longitude, chat_id)
+            background.add_task(
+                _attach_location, telegram_user_id, latitude, longitude, chat_id, organization_id
+            )
         return {"ok": True}
 
     # Plain text (not a command) → treat as the note for the latest note-less record.
     text = message.get("text")
     if text and telegram_user_id and not text.startswith("/"):
         if settings.telegram_webhook_sync:
-            _attach_note(telegram_user_id, text, chat_id)
+            _attach_note(telegram_user_id, text, chat_id, organization_id)
         else:
-            background.add_task(_attach_note, telegram_user_id, text, chat_id)
+            background.add_task(_attach_note, telegram_user_id, text, chat_id, organization_id)
         return {"ok": True}
 
     if chat_id:

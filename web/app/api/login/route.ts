@@ -7,7 +7,6 @@ const BASE =
   process.env.API_BASE_URL ||
   process.env.NEXT_PUBLIC_API_BASE_URL ||
   "http://localhost:8000"; // dev default; set API_BASE_URL to the real backend in prod
-const API_KEY = process.env.API_KEY || "";
 const TTL_HOURS = Number(process.env.SESSION_TTL_HOURS || "12");
 
 export const dynamic = "force-dynamic";
@@ -20,8 +19,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ detail: "Invalid request" }, { status: 400 });
   }
 
+  // Login is a public endpoint: no API key, no session — humans authenticate
+  // only with the per-user session token this call mints.
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (API_KEY) headers["X-API-Key"] = API_KEY;
 
   let upstream: Response;
   try {

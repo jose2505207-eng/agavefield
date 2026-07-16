@@ -10,19 +10,26 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.rbac import tenant_context
 from app.db import get_db
 from app.models.database import AgavePassport, FieldObservation
 from app.models.schemas import ZoneMapPoint
+from app.services.tenancy import TenantContext
 
 router = APIRouter(prefix="/api/map", tags=["map"])
 
 
 @router.get("/zones", response_model=list[ZoneMapPoint])
-def zone_markers(db: Session = Depends(get_db)):
+def zone_markers(
+    db: Session = Depends(get_db),
+    ctx: TenantContext = Depends(tenant_context),
+):
     passports = list(
         db.execute(
             select(AgavePassport).where(
-                AgavePassport.latitude.is_not(None), AgavePassport.longitude.is_not(None)
+                AgavePassport.organization_id == ctx.organization_id,
+                AgavePassport.latitude.is_not(None),
+                AgavePassport.longitude.is_not(None),
             )
         )
         .scalars()
@@ -32,7 +39,10 @@ def zone_markers(db: Session = Depends(get_db)):
     for p in passports:
         latest = db.execute(
             select(FieldObservation)
-            .where(FieldObservation.passport_id == p.id)
+            .where(
+                FieldObservation.passport_id == p.id,
+                FieldObservation.organization_id == ctx.organization_id,
+            )
             .order_by(FieldObservation.observed_at.desc())
             .limit(1)
         ).scalars().first()

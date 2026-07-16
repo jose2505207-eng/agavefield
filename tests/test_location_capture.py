@@ -6,7 +6,7 @@ import pytest
 from app.agents import hermes_agent
 from app.models.database import Lot, WeatherSnapshot
 from app.models.schemas import HermesInput
-from app.services import observation_service, weather_service
+from app.services import observation_service, rbac_service, weather_service
 
 
 @pytest.fixture(autouse=True)
@@ -23,43 +23,64 @@ def _fake_weather(monkeypatch):
     )
 
 
-def _photo_without_location(db, user, caption="hojas amarillas"):
+@pytest.fixture
+def org_id(db) -> int:
+    org = rbac_service.get_or_create_organization(db, name="Loc Org", slug="loc-org")
+    db.commit()
+    return org.id
+
+
+def _photo_without_location(db, user, org_id, caption="hojas amarillas"):
     return hermes_agent.run(
         db,
         HermesInput(image_url="http://x/i.jpg", caption=caption, user_id=user.id),
+        organization_id=org_id,
     ).observation
 
 
-def test_latest_unlocated_observation_selects_newest_without_coords(db):
-    user = observation_service.get_or_create_user(db, telegram_user_id="100")
-    o1 = _photo_without_location(db, user)
-    o2 = _photo_without_location(db, user)
-    latest = observation_service.latest_unlocated_observation(db, user.id)
+def test_latest_unlocated_observation_selects_newest_without_coords(db, org_id):
+    user = observation_service.get_or_create_user(
+        db, organization_id=org_id, telegram_user_id="100"
+    )
+    o1 = _photo_without_location(db, user, org_id)
+    o2 = _photo_without_location(db, user, org_id)
+    latest = observation_service.latest_unlocated_observation(
+        db, user.id, organization_id=org_id
+    )
     assert latest.id == o2.id  # newest first
     # Once located, it is no longer a candidate.
     observation_service.set_observation_location(db, o2, 20.88, -103.83)
-    assert observation_service.latest_unlocated_observation(db, user.id).id == o1.id
+    assert observation_service.latest_unlocated_observation(
+        db, user.id, organization_id=org_id
+    ).id == o1.id
 
 
-def test_set_observation_location_enriches(db):
-    lot = Lot(lot_code="LOC-1", centroid_latitude=20.8806, centroid_longitude=-103.8366)
+def test_set_observation_location_enriches(db, org_id):
+    lot = Lot(
+        organization_id=org_id,
+        lot_code="LOC-1",
+        centroid_latitude=20.8806,
+        centroid_longitude=-103.8366,
+    )
     db.add(lot)
     db.flush()
-    user = observation_service.get_or_create_user(db, telegram_user_id="200")
-    obs = _photo_without_location(db, user)
+    user = observation_service.get_or_create_user(
+        db, organization_id=org_id, telegram_user_id="200"
+    )
+    obs = _photo_without_location(db, user, org_id)
     assert obs.latitude is None and obs.lot_id is None
 
     observation_service.set_observation_location(db, obs, 20.8806, -103.8366)
     db.commit()
 
-    refreshed = observation_service.get_observation(db, obs.id)
+    refreshed = observation_service.get_observation(db, obs.id, organization_id=org_id)
     assert refreshed.latitude == 20.8806
     assert refreshed.lot_id == lot.id            # matched the lot by centroid
     assert refreshed.passport_id is not None     # passport linked
     assert db.query(WeatherSnapshot).filter_by(observation_id=obs.id).count() == 1
 
 
-def test_location_webhook_attaches_to_latest(db, monkeypatch):
+def test_location_webhook_attaches_to_latest(db, org_id, monkeypatch):
     """End-to-end via the webhook (telegram send mocked).
 
     The webhook offloads to a BackgroundTask; Starlette's TestClient runs it
@@ -68,8 +89,10 @@ def test_location_webhook_attaches_to_latest(db, monkeypatch):
     import app.api.telegram_routes as tr
     monkeypatch.setattr(tr.telegram_client, "send_message", lambda *a, **k: None)
 
-    user = observation_service.get_or_create_user(db, telegram_user_id="300")
-    obs = _photo_without_location(db, user)
+    user = observation_service.get_or_create_user(
+        db, organization_id=org_id, telegram_user_id="300"
+    )
+    obs = _photo_without_location(db, user, org_id)
     obs_id = obs.id
     db.commit()
 
@@ -86,7 +109,9 @@ def test_location_webhook_attaches_to_latest(db, monkeypatch):
     # Read in a fresh session to see the webhook's committed write.
     fresh = SessionLocal()
     try:
-        refreshed = observation_service.get_observation(fresh, obs_id)
+        refreshed = observation_service.get_observation(
+            fresh, obs_id, organization_id=org_id
+        )
         assert refreshed.latitude == 20.5 and refreshed.longitude == -103.5
     finally:
         fresh.close()

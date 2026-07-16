@@ -1,4 +1,8 @@
-"""Phase 3 backend support: executions list + JSON completion-by-token."""
+"""Phase 3 backend support: executions list + JSON completion-by-token.
+
+Phase 1 tenancy: admin requests carry the org A session; the worker
+completion page stays token-authorized (public).
+"""
 from __future__ import annotations
 
 import pytest
@@ -19,12 +23,15 @@ def _client():
     return TestClient(app)
 
 
-def _submit(c):
+def _submit(c, headers):
     a = c.post("/api/activities", json={"activity_name": "Fertilization",
-               "carbon_factor_value": 100.0, "carbon_factor_unit": "kgCO2e_per_ha"}).json()
+               "carbon_factor_value": 100.0, "carbon_factor_unit": "kgCO2e_per_ha"},
+               headers=headers).json()
     wo = c.post("/api/work-orders", json={"title": "WO", "lot_id": 1, "assigned_to_email": "w@x.com",
-                "items": [{"activity_id": a["id"], "required_photo_count": 0}]}).json()
-    token = c.post(f"/api/work-orders/{wo['id']}/send").json()["dev_link"].rsplit("/", 1)[-1]
+                "items": [{"activity_id": a["id"], "required_photo_count": 0}]},
+                headers=headers).json()
+    token = c.post(f"/api/work-orders/{wo['id']}/send", headers=headers).json()["dev_link"].rsplit("/", 1)[-1]
+    # Worker submission is token-authorized: no session headers on purpose.
     er = c.post(f"/api/work-orders/complete/{token}/submit", json={
         "gps_latitude": 20.88, "gps_longitude": -103.83,
         "items": [{"work_order_item_id": wo["items"][0]["id"], "manual_note": "done",
@@ -32,19 +39,19 @@ def _submit(c):
     return wo, token, er["executions"][0]["execution_record_id"]
 
 
-def test_list_executions(db):
+def test_list_executions(db, auth_headers):
     c = _client()
-    wo, token, er_id = _submit(c)
-    rows = c.get("/api/executions").json()
+    wo, token, er_id = _submit(c, auth_headers)
+    rows = c.get("/api/executions", headers=auth_headers).json()
     assert any(r["id"] == er_id for r in rows)
     # filter by work order
-    filtered = c.get(f"/api/executions?work_order_id={wo['id']}").json()
+    filtered = c.get(f"/api/executions?work_order_id={wo['id']}", headers=auth_headers).json()
     assert filtered and all(r["work_order_id"] == wo["id"] for r in filtered)
 
 
-def test_completion_data_by_token(db):
+def test_completion_data_by_token(db, auth_headers):
     c = _client()
-    wo, token, _ = _submit(c)
+    wo, token, _ = _submit(c, auth_headers)
     data = c.get(f"/api/work-orders/complete/{token}/data").json()
     assert data["work_order"]["code"] == wo["work_order_code"]
     assert len(data["items"]) == 1 and "activity_name" in data["items"][0]

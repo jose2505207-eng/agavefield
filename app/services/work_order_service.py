@@ -4,6 +4,12 @@ Carbon factors are copied onto each WorkOrderItem at creation time as an
 immutable snapshot — later catalog changes never mutate existing work orders.
 Sending generates a random token, stores only its SHA-256 hash, and emails the
 assignee a tokenized completion link. Every action is audit-logged.
+
+Tenancy (Phase 1): every admin-side function takes a required keyword-only
+``organization_id`` — reads filter by it, inserts set it, and by-id lookups
+return ``None`` on a cross-org id so the API answers 404 (cross-org rows must
+look nonexistent, never 403). Worker token flows inherit the org from the
+parent WorkOrder row.
 """
 from __future__ import annotations
 
@@ -37,6 +43,7 @@ def hash_token(token: str) -> str:
 
 
 def generate_work_order_code(db: Session) -> str:
+    # Codes are globally unique (DB constraint), so the counter stays global.
     year = datetime.utcnow().year
     count = db.scalar(
         select(func.count(WorkOrder.id)).where(WorkOrder.work_order_code.like(f"WO-{year}-%"))
@@ -44,10 +51,25 @@ def generate_work_order_code(db: Session) -> str:
     return f"WO-{year}-{count + 1:04d}"
 
 
-def _snapshot_item_carbon(db: Session, item_data: dict) -> dict:
-    """Compute planned carbon + factor snapshot for one work-order item."""
-    activity = db.get(Activity, item_data["activity_id"])
-    product = db.get(Product, item_data["product_id"]) if item_data.get("product_id") else None
+def _get_scoped(db: Session, model, pk: int, organization_id: int):
+    """Fetch by pk, then verify tenant. Cross-org ids look nonexistent (None)."""
+    obj = db.get(model, pk)
+    if obj is None or obj.organization_id != organization_id:
+        return None
+    return obj
+
+
+def _snapshot_item_carbon(db: Session, item_data: dict, *, organization_id: int) -> dict:
+    """Compute planned carbon + factor snapshot for one work-order item.
+
+    Catalog rows from another tenant are treated as absent — a crafted
+    cross-org activity/product id never leaks another org's factors.
+    """
+    activity = _get_scoped(db, Activity, item_data["activity_id"], organization_id)
+    product = (
+        _get_scoped(db, Product, item_data["product_id"], organization_id)
+        if item_data.get("product_id") else None
+    )
 
     total, status, snapshot = carbon_service.compute_carbon(
         activity_factor_value=activity.carbon_factor_value if activity else None,
@@ -70,12 +92,17 @@ def _snapshot_item_carbon(db: Session, item_data: dict) -> dict:
     }
 
 
-def _resolve_recipients(db: Session, assignee_ids: list[int]) -> list[tuple[Optional[int], str, Optional[str]]]:
-    """Map assignee ids to (assignee_id, email, full_name), skipping unknown/empty."""
+def _resolve_recipients(
+    db: Session, assignee_ids: list[int], *, organization_id: int
+) -> list[tuple[Optional[int], str, Optional[str]]]:
+    """Map assignee ids to (assignee_id, email, full_name), skipping unknown/empty.
+
+    Cross-org assignee ids are skipped like unknown ids.
+    """
     out: list[tuple[Optional[int], str, Optional[str]]] = []
     seen: set[str] = set()
     for aid in assignee_ids:
-        a = db.get(Assignee, aid)
+        a = _get_scoped(db, Assignee, aid, organization_id)
         if not a or not a.email or a.email in seen:
             continue
         seen.add(a.email)
@@ -98,7 +125,7 @@ def sync_assignees(db: Session, wo: WorkOrder, assignee_ids: Optional[list[int]]
     ).scalars().all():
         db.delete(existing)
     db.flush()
-    recipients = _resolve_recipients(db, assignee_ids)
+    recipients = _resolve_recipients(db, assignee_ids, organization_id=wo.organization_id)
     for aid, email, _name in recipients:
         db.add(WorkOrderAssignee(work_order_id=wo.id, assignee_id=aid, email=email))
     # Mirror the primary (first) recipient onto the legacy single columns.
@@ -111,14 +138,17 @@ def sync_assignees(db: Session, wo: WorkOrder, assignee_ids: Optional[list[int]]
     db.flush()
 
 
-def get_assignees(db: Session, work_order_id: int) -> list[dict]:
+def get_assignees(db: Session, work_order_id: int, *, organization_id: int) -> list[dict]:
     """Return all recipients of a work order as {assignee_id, email, full_name}.
 
     Falls back to the legacy single column for orders created before multi-assignee
     support so older rows still render a recipient.
     """
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
+    if not wo:
+        return []
     rows = db.execute(
-        select(WorkOrderAssignee).where(WorkOrderAssignee.work_order_id == work_order_id)
+        select(WorkOrderAssignee).where(WorkOrderAssignee.work_order_id == wo.id)
     ).scalars().all()
     if rows:
         result = []
@@ -129,8 +159,7 @@ def get_assignees(db: Session, work_order_id: int) -> list[dict]:
                 name = a.full_name if a else None
             result.append({"assignee_id": r.assignee_id, "email": r.email, "full_name": name})
         return result
-    wo = db.get(WorkOrder, work_order_id)
-    if wo and wo.assigned_to_email:
+    if wo.assigned_to_email:
         name = None
         if wo.assigned_to_id:
             a = db.get(Assignee, wo.assigned_to_id)
@@ -139,14 +168,43 @@ def get_assignees(db: Session, work_order_id: int) -> list[dict]:
     return []
 
 
+def _validate_location_refs(db: Session, data: dict, *, organization_id: int) -> None:
+    """Drop location/season FKs that don't belong to the caller's org.
+
+    A planted cross-org id (field/lot/zone/passport/season) must behave exactly
+    like a nonexistent one — otherwise downstream label lookups (carbon
+    by-lot/by-field, passports) could disclose another tenant's names.
+    """
+    from app.models.database import AgavePassport, Farm, FieldZone, Lot
+    from app.models.operations import Season
+
+    for key, model in (
+        ("field_id", Farm),
+        ("lot_id", Lot),
+        ("zone_id", FieldZone),
+        ("agave_passport_id", AgavePassport),
+        ("season_id", Season),
+    ):
+        ref_id = data.get(key)
+        if ref_id is None:
+            continue
+        row = db.get(model, ref_id)
+        if row is None or row.organization_id != organization_id:
+            data[key] = None
+
+
 def create_work_order(
-    db: Session, data: dict, items: list[dict], actor: Optional[str] = None
+    db: Session, data: dict, items: list[dict], actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
 ) -> WorkOrder:
     assignee_ids = data.pop("assignee_ids", None)
+    data.pop("organization_id", None)  # never trust client-supplied org
+    _validate_location_refs(db, data, organization_id=organization_id)
     wo = WorkOrder(
         work_order_code=generate_work_order_code(db),
         status="draft",
         created_by=actor or data.get("created_by"),
+        organization_id=organization_id,
         **{k: v for k, v in data.items() if v is not None and k != "created_by"},
     )
     db.add(wo)
@@ -154,9 +212,10 @@ def create_work_order(
     sync_assignees(db, wo, assignee_ids)
 
     for item_data in items:
-        carbon = _snapshot_item_carbon(db, item_data)
+        carbon = _snapshot_item_carbon(db, item_data, organization_id=organization_id)
         item = WorkOrderItem(
             work_order_id=wo.id,
+            organization_id=organization_id,
             **{k: v for k, v in item_data.items() if v is not None},
             **carbon,
         )
@@ -165,7 +224,9 @@ def create_work_order(
 
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="create",
                       new_values={"code": wo.work_order_code, "title": wo.title,
-                                  "items": len(items)}, changed_by=actor)
+                                  "items": len(items)},
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id)
     if wo.field_id or wo.lot_id:
         _timeline(db, wo, "work_order_created", f"Work order {wo.work_order_code} created", actor)
     db.flush()
@@ -173,14 +234,21 @@ def create_work_order(
     return wo
 
 
-def duplicate_work_order(db: Session, source_id: int, actor: Optional[str] = None) -> Optional[WorkOrder]:
+def duplicate_work_order(
+    db: Session, source_id: int, actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
+) -> Optional[WorkOrder]:
     """Clone a work order into a fresh draft. Carbon factors are RE-SNAPSHOT from
     the current catalog (a new plan), not copied from the source's locked values."""
-    src = db.get(WorkOrder, source_id)
+    src = _get_scoped(db, WorkOrder, source_id, organization_id)
     if not src:
         return None
     # Carry over all recipients (association rows), not just the legacy primary.
-    src_assignee_ids = [a["assignee_id"] for a in get_assignees(db, source_id) if a["assignee_id"]]
+    src_assignee_ids = [
+        a["assignee_id"]
+        for a in get_assignees(db, source_id, organization_id=organization_id)
+        if a["assignee_id"]
+    ]
     data = {
         "title": f"{src.title} (copy)", "description": src.description,
         "field_id": src.field_id, "lot_id": src.lot_id, "zone_id": src.zone_id,
@@ -204,34 +272,51 @@ def duplicate_work_order(db: Session, source_id: int, actor: Optional[str] = Non
         "requires_geolocation": it.requires_geolocation,
         "requires_weather_snapshot": it.requires_weather_snapshot,
         "requires_manual_note": it.requires_manual_note,
-    } for it in get_items(db, source_id)]
-    return create_work_order(db, data, items, actor=actor)
+    } for it in get_items(db, source_id, organization_id=organization_id)]
+    return create_work_order(db, data, items, actor=actor,
+                             organization_id=organization_id, actor_user_id=actor_user_id)
 
 
-def list_work_orders(db: Session, status: Optional[str] = None, limit: int = 200) -> list[WorkOrder]:
-    stmt = select(WorkOrder).where(WorkOrder.deleted_at.is_(None))
+def list_work_orders(
+    db: Session, status: Optional[str] = None, limit: int = 200,
+    *, organization_id: int,
+) -> list[WorkOrder]:
+    stmt = select(WorkOrder).where(
+        WorkOrder.deleted_at.is_(None),
+        WorkOrder.organization_id == organization_id,
+    )
     if status:
         stmt = stmt.where(WorkOrder.status == status)
     return list(db.execute(stmt.order_by(WorkOrder.created_at.desc()).limit(limit)).scalars().all())
 
 
-def get_work_order(db: Session, work_order_id: int) -> Optional[WorkOrder]:
-    return db.get(WorkOrder, work_order_id)
+def get_work_order(db: Session, work_order_id: int, *, organization_id: int) -> Optional[WorkOrder]:
+    return _get_scoped(db, WorkOrder, work_order_id, organization_id)
 
 
-def get_items(db: Session, work_order_id: int) -> list[WorkOrderItem]:
+def get_items(db: Session, work_order_id: int, *, organization_id: int) -> list[WorkOrderItem]:
     return list(
-        db.execute(select(WorkOrderItem).where(WorkOrderItem.work_order_id == work_order_id))
+        db.execute(
+            select(WorkOrderItem).where(
+                WorkOrderItem.work_order_id == work_order_id,
+                WorkOrderItem.organization_id == organization_id,
+            )
+        )
         .scalars()
         .all()
     )
 
 
-def update_work_order(db: Session, work_order_id: int, data: dict, actor: Optional[str] = None) -> Optional[WorkOrder]:
-    wo = db.get(WorkOrder, work_order_id)
+def update_work_order(
+    db: Session, work_order_id: int, data: dict, actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
+) -> Optional[WorkOrder]:
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
     if not wo:
         return None
     assignee_ids = data.pop("assignee_ids", None)
+    data.pop("organization_id", None)  # tenant is immutable
+    _validate_location_refs(db, data, organization_id=organization_id)
     old = {k: getattr(wo, k) for k in data if hasattr(wo, k)}
     for k, v in data.items():
         if v is not None and hasattr(wo, k):
@@ -241,7 +326,9 @@ def update_work_order(db: Session, work_order_id: int, data: dict, actor: Option
     sync_assignees(db, wo, assignee_ids)
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="update",
-                      old_values=old, new_values=data, changed_by=actor)
+                      old_values=old, new_values=data,
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id)
     return wo
 
 
@@ -270,7 +357,10 @@ def _completion_link(raw_token: str) -> str:
     return f"{settings.app_base_url.rstrip('/')}/work-orders/complete/{raw_token}"
 
 
-def generate_link(db: Session, work_order_id: int, actor: Optional[str] = None) -> Optional[dict]:
+def generate_link(
+    db: Session, work_order_id: int, actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
+) -> Optional[dict]:
     """Generate (or refresh) a secure completion link WITHOUT sending email.
 
     For manual sharing (WhatsApp, QR, printed sheet). The link opens the mobile
@@ -278,7 +368,7 @@ def generate_link(db: Session, work_order_id: int, actor: Optional[str] = None) 
     fields. Generating a new link rotates the token (the previous one stops
     working). Marks the order `sent` if it was still a draft; audit-logged.
     """
-    wo = db.get(WorkOrder, work_order_id)
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
     if not wo:
         return None
     minted = _mint_link(wo)
@@ -288,7 +378,9 @@ def generate_link(db: Session, work_order_id: int, actor: Optional[str] = None) 
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="generate_link",
                       new_values={"expires_at": minted["expires_at"].isoformat(),
-                                  "delivery": "manual"}, changed_by=actor)
+                                  "delivery": "manual"},
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id)
     _timeline(db, wo, "work_order_link_generated",
               f"Completion link generated for {wo.work_order_code}", actor)
     db.flush()
@@ -304,6 +396,7 @@ def generate_link(db: Session, work_order_id: int, actor: Optional[str] = None) 
 def notify_correction(
     db: Session, work_order_id: int, reviewer_notes: Optional[str] = None,
     actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
 ) -> Optional[dict]:
     """Re-notify the assignee that a correction is required, with a FRESH link.
 
@@ -312,7 +405,7 @@ def notify_correction(
     the mobile completion page and resubmit. Audit-logged + timelined. Returns a
     result dict, ``{"error": "no_recipient"}``, or ``None`` if the order is gone.
     """
-    wo = db.get(WorkOrder, work_order_id)
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
     if not wo:
         return None
     recipient = wo.assigned_to_email
@@ -336,7 +429,9 @@ def notify_correction(
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="notify_correction",
                       new_values={"recipient": recipient, "provider": provider,
-                                  "delivered": delivered}, changed_by=actor, reason=reviewer_notes)
+                                  "delivered": delivered},
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id, reason=reviewer_notes)
     _timeline(db, wo, "correction_link_sent", f"Correction link sent to {recipient}", actor)
     db.flush()
     return {
@@ -350,18 +445,21 @@ def notify_correction(
     }
 
 
-def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None) -> Optional[dict]:
+def send_work_order(
+    db: Session, work_order_id: int, actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
+) -> Optional[dict]:
     """Mint one shared completion link and email it to every recipient.
 
     Marks the order ``sent``. The result reports per-recipient delivery so the
     caller can surface partial/failed delivery (e.g. an unverified email domain)
     and always includes the link so the admin can share it manually as a fallback.
     """
-    wo = db.get(WorkOrder, work_order_id)
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
     if not wo:
         return None
 
-    recipients = [r["email"] for r in get_assignees(db, wo.id)]
+    recipients = [r["email"] for r in get_assignees(db, wo.id, organization_id=organization_id)]
     if not recipients:
         return {"error": "no_recipient"}
 
@@ -389,7 +487,9 @@ def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None
     wo.status = "sent"
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="send_email",
-                      new_values={"recipients": results, "provider": provider}, changed_by=actor)
+                      new_values={"recipients": results, "provider": provider},
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id)
     delivered_to = [r["email"] for r in results if r["delivered"]]
     _timeline(db, wo, "work_order_sent",
               f"Work order {wo.work_order_code} sent to {', '.join(recipients)}"
@@ -414,14 +514,17 @@ def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None
 _TERMINAL_STATUSES = {"submitted", "approved", "completed", "cancelled"}
 
 
-def cancel_work_order(db: Session, work_order_id: int, actor: Optional[str] = None) -> Optional[dict]:
+def cancel_work_order(
+    db: Session, work_order_id: int, actor: Optional[str] = None,
+    *, organization_id: int, actor_user_id: Optional[int] = None,
+) -> Optional[dict]:
     """Cancel an open work order and invalidate any outstanding completion link.
 
     Allowed while the order is still open (draft/scheduled/sent/in_progress).
     Refused once it has been submitted or closed. Returns a small result dict,
     ``{"error": "not_cancellable"}`` for a terminal order, or None when missing.
     """
-    wo = db.get(WorkOrder, work_order_id)
+    wo = _get_scoped(db, WorkOrder, work_order_id, organization_id)
     if not wo or wo.deleted_at is not None:
         return None
     if wo.status in _TERMINAL_STATUSES:
@@ -434,14 +537,19 @@ def cancel_work_order(db: Session, work_order_id: int, actor: Optional[str] = No
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="cancel",
                       old_values={"status": old_status}, new_values={"status": "cancelled"},
-                      changed_by=actor)
+                      organization_id=organization_id, changed_by=actor,
+                      changed_by_user_id=actor_user_id)
     _timeline(db, wo, "work_order_cancelled", f"Work order {wo.work_order_code} cancelled", actor)
     db.flush()
     return {"work_order_id": wo.id, "status": "cancelled"}
 
 
 def find_by_token(db: Session, raw_token: str) -> Optional[WorkOrder]:
-    """Resolve a (still-valid) work order from a raw completion token."""
+    """Resolve a (still-valid) work order from a raw completion token.
+
+    Token-authorized (public worker flow): the returned row carries the
+    ``organization_id`` that all records created from it must inherit.
+    """
     th = hash_token(raw_token)
     wo = db.execute(
         select(WorkOrder).where(WorkOrder.secure_access_token_hash == th)
@@ -461,5 +569,6 @@ def _timeline(db: Session, wo: WorkOrder, event_type: str, title: str, actor: Op
     db.add(TimelineEvent(
         entity_type=entity_type, entity_id=entity_id, event_type=event_type,
         title=title, event_datetime=datetime.utcnow(), related_work_order_id=wo.id,
+        organization_id=wo.organization_id,
         created_by=actor,
     ))

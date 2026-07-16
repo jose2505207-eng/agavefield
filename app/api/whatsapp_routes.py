@@ -16,6 +16,7 @@ from app.integrations import whatsapp_client
 from app.models.schemas import HermesInput
 from app.agents import hermes_agent
 from app.services import image_service, observation_service
+from app.services.tenancy import intake_org_id
 
 logger = logging.getLogger("agave.api.whatsapp")
 router = APIRouter(tags=["webhooks"])
@@ -33,7 +34,7 @@ def whatsapp_verify(
     return Response(content=str(challenge), media_type="text/plain")
 
 
-def _process_message(msg: dict) -> None:
+def _process_message(msg: dict, organization_id: int) -> None:
     sender = msg.get("from")
     caption = msg.get("caption") or msg.get("text")
     media_id = msg.get("image_id")
@@ -56,7 +57,9 @@ def _process_message(msg: dict) -> None:
     stored = image_service.store_image_bytes(data)
 
     with session_scope() as db:
-        user = observation_service.get_or_create_user(db, whatsapp_phone=sender)
+        user = observation_service.get_or_create_user(
+            db, organization_id=organization_id, whatsapp_phone=sender
+        )
         result = hermes_agent.run(
             db,
             HermesInput(
@@ -67,6 +70,7 @@ def _process_message(msg: dict) -> None:
                 source_channel="whatsapp",
                 timestamp=ts,
             ),
+            organization_id=organization_id,
         )
         reply = result.reply_text
 
@@ -76,9 +80,18 @@ def _process_message(msg: dict) -> None:
 @router.post("/webhooks/whatsapp")
 async def whatsapp_webhook(request: Request):
     payload = await request.json()
+
+    # Machine intake: resolve the owning organization ONCE per request. With no
+    # organization at all we still ack (Meta retries non-2xx) and drop the batch.
+    with session_scope() as db:
+        organization_id = intake_org_id(db)
+    if organization_id is None:
+        logger.warning("WhatsApp webhook received but no organization exists; batch dropped")
+        return {"status": "received"}
+
     for msg in whatsapp_client.parse_inbound(payload):
         try:
-            _process_message(msg)
+            _process_message(msg, organization_id)
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("WhatsApp message processing failed: %s", exc)
     return {"status": "received"}

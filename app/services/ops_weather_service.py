@@ -26,6 +26,7 @@ def capture_snapshot(
     field_id: Optional[int] = None,
     lot_id: Optional[int] = None,
     zone_id: Optional[int] = None,
+    organization_id: int,
 ) -> Tuple[Optional[OpsWeatherSnapshot], str]:
     if latitude is None or longitude is None:
         return None, "unavailable"
@@ -40,6 +41,7 @@ def capture_snapshot(
 
     next_day = forecast[0] if forecast else {}
     snap = OpsWeatherSnapshot(
+        organization_id=organization_id,
         field_id=field_id, lot_id=lot_id, zone_id=zone_id,
         latitude=latitude, longitude=longitude,
         weather_datetime=datetime.utcnow(),

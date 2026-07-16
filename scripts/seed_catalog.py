@@ -3,8 +3,12 @@
 This tool does NOT invent data. Carbon factors must be YOUR values (from your own
 methodology). Empty cells are skipped. Run against your configured DATABASE_URL.
 
+Tenancy: catalogs are org-scoped, so the target organization must be given
+explicitly (this is a machine-side script — there is no session to infer it from).
+
 Usage:
-  python -m scripts.seed_catalog --products my_products.csv --activities my_activities.csv
+  python -m scripts.seed_catalog --organization-id 1 \
+      --products my_products.csv --activities my_activities.csv
 
 Templates: scripts/catalog_products.template.csv, scripts/catalog_activities.template.csv
 """
@@ -52,15 +56,21 @@ def _load(path: str, creator) -> int:
     return n
 
 
-def run(products: str | None, activities: str | None) -> None:
+def run(products: str | None, activities: str | None, organization_id: int) -> None:
     init_db()
     db = SessionLocal()
     try:
+        from app.services.tenancy import get_organization
+
+        if get_organization(db, organization_id) is None:
+            raise SystemExit(f"Unknown or inactive organization {organization_id}")
         if products:
-            n = _load(products, lambda d: catalog_service.create_product(db, d, actor="seed"))
+            n = _load(products, lambda d: catalog_service.create_product(
+                db, d, actor="seed", organization_id=organization_id))
             print(f"Loaded {n} products")
         if activities:
-            n = _load(activities, lambda d: catalog_service.create_activity(db, d, actor="seed"))
+            n = _load(activities, lambda d: catalog_service.create_activity(
+                db, d, actor="seed", organization_id=organization_id))
             print(f"Loaded {n} activities")
         db.commit()
     finally:
@@ -69,9 +79,11 @@ def run(products: str | None, activities: str | None) -> None:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
+    ap.add_argument("--organization-id", type=int, required=True,
+                    help="Target organization that will own the catalog rows")
     ap.add_argument("--products")
     ap.add_argument("--activities")
     args = ap.parse_args()
     if not args.products and not args.activities:
         ap.error("provide --products and/or --activities")
-    run(args.products, args.activities)
+    run(args.products, args.activities, args.organization_id)

@@ -24,6 +24,7 @@ from app.models.database import AgavePassport, FieldObservation, Lot
 from app.models.schemas import HermesInput, HermesOutput
 from app.services import (
     notification_service,
+    observation_service,
     passport_service,
     task_service,
 )
@@ -46,7 +47,9 @@ def _confidence_pct(conf: float) -> str:
     return f"{round(conf * 100)}%"
 
 
-def _repeated_issue(db, passport_id: int, diagnosis: str | None, window_days: int = 10) -> bool:
+def _repeated_issue(
+    db, passport_id: int, diagnosis: str | None, organization_id: int, window_days: int = 10
+) -> bool:
     """True if the same passport/zone shows the same diagnosis 2+ times recently."""
     if not diagnosis:
         return False
@@ -54,6 +57,7 @@ def _repeated_issue(db, passport_id: int, diagnosis: str | None, window_days: in
     count = (
         db.query(FieldObservation)
         .filter(
+            FieldObservation.organization_id == organization_id,
             FieldObservation.passport_id == passport_id,
             FieldObservation.diagnosis == diagnosis,
             FieldObservation.observed_at >= since,
@@ -88,8 +92,8 @@ def build_reply_text(obs: FieldObservation, hermes: HermesOutput, escalated: boo
     return "\n".join(lines)
 
 
-def run(db: Session, payload: HermesInput) -> HermesResult:
-    """Execute the full Hermes pipeline for one inbound image."""
+def run(db: Session, payload: HermesInput, *, organization_id: int) -> HermesResult:
+    """Execute the full Hermes pipeline for one inbound image (org-scoped)."""
     logger.info(
         "Hermes run: channel=%s user=%s coords=(%s,%s)",
         payload.source_channel,
@@ -106,6 +110,7 @@ def run(db: Session, payload: HermesInput) -> HermesResult:
     # 2) Persist observation (lot match + weather happen inside the service).
     obs = tools.tool_create_observation(
         db,
+        organization_id=organization_id,
         hermes=hermes,
         model_name=model_name,
         raw_json=raw,
@@ -122,15 +127,23 @@ def run(db: Session, payload: HermesInput) -> HermesResult:
 
     # 3) Upsert the Agave Passport (the plant/zone memory) and link it.
     lot = db.get(Lot, obs.lot_id) if obs.lot_id else None
-    passport = passport_service.get_or_create_for_observation(
-        db, lot=lot, latitude=payload.latitude, longitude=payload.longitude
+    passport = observation_service._passport_for_observation(
+        db,
+        lot=lot,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        organization_id=organization_id,
     )
     obs.passport_id = passport.id
     passport_service.update_from_observation(db, passport, obs)
 
     # 4) Auto-create recommended tasks (dangerous ones stay gated for approval).
     task_service.create_tasks_from_recommendations(
-        db, hermes.recommended_tasks, observation=obs, passport=passport
+        db,
+        hermes.recommended_tasks,
+        organization_id=organization_id,
+        observation=obs,
+        passport=passport,
     )
 
     # 5) Compute missing fields the agronomist should provide.
@@ -148,7 +161,7 @@ def run(db: Session, payload: HermesInput) -> HermesResult:
     # 7) Alert-only conditions that don't meet escalation thresholds
     #    (repeated issue in the same passport/zone, or weather risk).
     if not escalation_attempted:
-        repeated = _repeated_issue(db, passport.id, obs.diagnosis)
+        repeated = _repeated_issue(db, passport.id, obs.diagnosis, organization_id)
         weather_risk = any(
             w.heat_risk == "high" or w.drought_risk == "high" for w in obs.weather_snapshots
         )
@@ -158,6 +171,7 @@ def run(db: Session, payload: HermesInput) -> HermesResult:
         if should:
             notification_service.create_alert(
                 db,
+                organization_id=organization_id,
                 title=f"Field alert: {obs.diagnosis or obs.plant_condition}",
                 message=obs.ai_summary or "Observation flagged for attention.",
                 severity=obs.severity,

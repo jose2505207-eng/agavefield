@@ -34,6 +34,7 @@ def create_tasks_from_recommendations(
     db: Session,
     recommendations: list[RecommendedTask],
     *,
+    organization_id: int,
     observation: Optional[FieldObservation] = None,
     passport: Optional[AgavePassport] = None,
 ) -> list[Task]:
@@ -43,6 +44,7 @@ def create_tasks_from_recommendations(
         due = base + timedelta(days=rec.due_in_days) if rec.due_in_days is not None else None
         needs_approval = _needs_approval(rec.title, rec.needs_approval)
         task = Task(
+            organization_id=organization_id,
             passport_id=passport.id if passport else None,
             observation_id=observation.id if observation else None,
             title=rec.title,
@@ -63,21 +65,24 @@ def create_tasks_from_recommendations(
     return created
 
 
-def create_task(db: Session, **fields) -> Task:
+def create_task(db: Session, *, organization_id: int, **fields) -> Task:
     if "priority" in fields and hasattr(fields["priority"], "value"):
         fields["priority"] = fields["priority"].value
     needs_approval = fields.get("needs_approval", False)
     fields.setdefault("approved", not needs_approval)
-    task = Task(**{k: v for k, v in fields.items() if v is not None})
+    task = Task(
+        organization_id=organization_id,
+        **{k: v for k, v in fields.items() if v is not None},
+    )
     db.add(task)
     db.flush()
     return task
 
 
-def update_task(db: Session, task_id: int, **fields) -> Optional[Task]:
+def update_task(db: Session, task_id: int, *, organization_id: int, **fields) -> Optional[Task]:
     task = db.get(Task, task_id)
-    if not task:
-        return None
+    if not task or task.organization_id != organization_id:
+        return None  # cross-org ids look nonexistent
     for k, v in fields.items():
         if v is None:
             continue
@@ -89,12 +94,13 @@ def update_task(db: Session, task_id: int, **fields) -> Optional[Task]:
 def list_tasks(
     db: Session,
     *,
+    organization_id: int,
     status: Optional[str] = None,
     priority: Optional[str] = None,
     passport_id: Optional[int] = None,
     limit: int = 200,
 ) -> list[Task]:
-    stmt = select(Task)
+    stmt = select(Task).where(Task.organization_id == organization_id)
     if status:
         stmt = stmt.where(Task.status == status)
     if priority:
@@ -105,11 +111,12 @@ def list_tasks(
     return list(db.execute(stmt).scalars().all())
 
 
-def overdue_tasks(db: Session) -> list[Task]:
+def overdue_tasks(db: Session, *, organization_id: int) -> list[Task]:
     now = datetime.utcnow()
     return list(
         db.execute(
             select(Task).where(
+                Task.organization_id == organization_id,
                 Task.due_date.is_not(None),
                 Task.due_date < now,
                 Task.status.in_(("open", "in_progress")),

@@ -4,8 +4,9 @@ import type {
   WorkOrderSummary, WorkOrdersResult,
 } from "./types";
 
-// All calls go through the same-origin Next.js proxy (/proxy/...), which injects
-// the RBAC API key server-side. Demo fallback keeps read views meaningful.
+// All calls go through the same-origin Next.js proxy (/proxy/...), which forwards
+// the user's session token as a Bearer header. Demo fallback keeps read views
+// meaningful.
 async function apiGet(path: string): Promise<any> {
   const res = await fetch(`/proxy${path}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`${path} → ${res.status}`);
@@ -42,8 +43,35 @@ export async function getContext(): Promise<OrgContext> {
 export const listMembers = (): Promise<Member[]> => apiGet("/api/org/members");
 export const updateMember = (id: number, body: unknown) =>
   apiSend("PATCH", `/api/org/members/${id}`, body);
+// Membership-only deactivation (leaves the AppUser account active). The members
+// UI now uses deactivateOrgUser below, which also revokes sessions.
 export const deactivateMember = (id: number) =>
   apiSend("POST", `/api/org/members/${id}/deactivate`);
+
+// ---- Org user management (admin; requires can_manage_members) ----
+// POST /api/org/users creates the AppUser + membership in one step (no invite
+// link) — for admins provisioning field staff directly.
+export const createOrgUser = (body: {
+  username: string;
+  password: string;
+  full_name?: string;
+  email?: string;
+  role: OrgRole;
+  data_scope?: DataScope;
+}): Promise<{ user_id: number; member_id: number; username: string; role: OrgRole }> =>
+  apiSend("POST", "/api/org/users", body);
+
+// Deactivates the user account + their membership and revokes ALL their sessions.
+export const deactivateOrgUser = (
+  userId: number,
+): Promise<{ ok: boolean; revoked_sessions: number }> =>
+  apiSend("POST", `/api/org/users/${userId}/deactivate`);
+
+// Revokes all of the user's sessions without deactivating the account.
+export const forceLogoutOrgUser = (
+  userId: number,
+): Promise<{ ok: boolean; revoked_sessions: number }> =>
+  apiSend("POST", `/api/org/users/${userId}/force-logout`);
 
 export const listInvitations = (): Promise<Invitation[]> => apiGet("/api/org/invitations");
 export const createInvitation = (body: {
@@ -241,7 +269,7 @@ export const listPhotos = () => apiGet("/api/photos");
 
 // ---- Public worker completion (token-based; calls the backend DIRECTLY, not
 // the proxy — multipart photo uploads can't pass through the text proxy, and
-// these endpoints are public so no API key is needed). ----
+// these endpoints are public so no auth is needed). ----
 // The public worker page must reach the FastAPI backend directly (multipart photo
 // uploads can't pass through the text proxy). This MUST be set to the real backend
 // URL in production via NEXT_PUBLIC_API_BASE_URL; the localhost default is dev-only.

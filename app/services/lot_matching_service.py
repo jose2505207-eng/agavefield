@@ -71,11 +71,19 @@ def _polygon_contains(geojson: dict, lat: float, lon: float) -> bool:
     return False
 
 
-def match_lot(db: Session, latitude: Optional[float], longitude: Optional[float]) -> Optional[Lot]:
+def match_lot(
+    db: Session,
+    latitude: Optional[float],
+    longitude: Optional[float],
+    *,
+    organization_id: int,
+) -> Optional[Lot]:
     if latitude is None or longitude is None:
         return None
 
-    lots = db.execute(select(Lot)).scalars().all()
+    lots = db.execute(
+        select(Lot).where(Lot.organization_id == organization_id)
+    ).scalars().all()
 
     # 1) polygon containment
     for lot in lots:

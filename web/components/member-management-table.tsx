@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { Pencil, UserX } from "lucide-react";
+import { Pencil, UserX, LogOut, Check } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RolePermissionEditor } from "@/components/role-permission-editor";
-import { deactivateMember } from "@/lib/api";
+import { deactivateOrgUser, forceLogoutOrgUser } from "@/lib/api";
 import { ROLE_LABELS, SCOPE_LABELS, PERMISSION_KEYS, type Member, type PermissionKey } from "@/lib/rbac";
 
 type FullMember = Member & Record<PermissionKey, boolean>;
@@ -22,15 +22,39 @@ export function MemberManagementTable({
 }) {
   const [editing, setEditing] = useState<FullMember | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
+  // Account-level deactivation (pinned /api/org/users/{id}/deactivate): disables
+  // the AppUser, deactivates the membership, and revokes ALL their sessions.
   async function deactivate(m: FullMember) {
-    if (!confirm(`Deactivate ${m.full_name || m.username}?`)) return;
+    if (!confirm(`Deactivate ${m.full_name || m.username}? Their account is disabled and all their sessions are revoked.`)) return;
     setBusyId(m.id);
+    setNotice(null);
+    setError(null);
     try {
-      await deactivateMember(m.id);
+      const res = await deactivateOrgUser(m.app_user_id);
+      setNotice(`${m.full_name || m.username} deactivated (${res.revoked_sessions} session${res.revoked_sessions === 1 ? "" : "s"} revoked).`);
       onChanged();
     } catch (err: any) {
-      alert(err.message || "Could not deactivate member");
+      setError(err.message || "Could not deactivate the user");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // Revokes every session for the user without disabling the account — they can
+  // log back in with their password.
+  async function forceLogout(m: FullMember) {
+    if (!confirm(`Force logout ${m.full_name || m.username}? All their active sessions are revoked; they can sign in again.`)) return;
+    setBusyId(m.id);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await forceLogoutOrgUser(m.app_user_id);
+      setNotice(`Revoked ${res.revoked_sessions} session${res.revoked_sessions === 1 ? "" : "s"} for ${m.full_name || m.username}.`);
+    } catch (err: any) {
+      setError(err.message || "Could not force logout the user");
     } finally {
       setBusyId(null);
     }
@@ -39,6 +63,16 @@ export function MemberManagementTable({
   return (
     <Card>
       <CardContent className="overflow-x-auto pt-5">
+        {notice && (
+          <div className="mb-3 flex items-center gap-1.5 rounded-xl border border-agave/30 bg-agave-light p-3 text-sm text-agave-deep">
+            <Check className="h-4 w-4 shrink-0" /> {notice}
+          </div>
+        )}
+        {error && (
+          <div className="mb-3 rounded-xl border border-danger/30 bg-[#F7E0E0] p-3 text-sm text-danger">
+            {error}
+          </div>
+        )}
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-muted">
@@ -72,9 +106,14 @@ export function MemberManagementTable({
                           <Pencil className="h-3.5 w-3.5" /> Edit
                         </Button>
                         {m.is_active && (
-                          <Button size="sm" variant="ghost" disabled={busyId === m.id} onClick={() => deactivate(m)}>
-                            <UserX className="h-3.5 w-3.5" /> Deactivate
-                          </Button>
+                          <>
+                            <Button size="sm" variant="ghost" disabled={busyId === m.id} onClick={() => forceLogout(m)}>
+                              <LogOut className="h-3.5 w-3.5" /> Force logout
+                            </Button>
+                            <Button size="sm" variant="ghost" disabled={busyId === m.id} onClick={() => deactivate(m)}>
+                              <UserX className="h-3.5 w-3.5" /> Deactivate
+                            </Button>
+                          </>
                         )}
                       </div>
                     </td>

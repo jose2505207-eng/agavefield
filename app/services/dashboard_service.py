@@ -1,4 +1,9 @@
-"""Aggregations powering the dashboard endpoints."""
+"""Aggregations powering the dashboard endpoints.
+
+Every aggregate is tenant-scoped: callers pass the resolved ``organization_id``
+and each query filters on it, so one org's activity never moves another org's
+numbers.
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -11,38 +16,45 @@ from app.models.database import Escalation, FieldObservation, Lot
 from app.models.schemas import MapPoint
 
 
-def summary(db: Session) -> dict:
-    total = db.scalar(select(func.count(FieldObservation.id))) or 0
+def summary(db: Session, *, organization_id: int) -> dict:
+    org_obs = FieldObservation.organization_id == organization_id
+    total = db.scalar(select(func.count(FieldObservation.id)).where(org_obs)) or 0
 
     by_severity = dict(
         db.execute(
-            select(FieldObservation.severity, func.count(FieldObservation.id)).group_by(
-                FieldObservation.severity
-            )
+            select(FieldObservation.severity, func.count(FieldObservation.id))
+            .where(org_obs)
+            .group_by(FieldObservation.severity)
         ).all()
     )
     by_issue = dict(
         db.execute(
             select(FieldObservation.suspected_issue, func.count(FieldObservation.id))
-            .where(FieldObservation.suspected_issue.is_not(None))
+            .where(org_obs, FieldObservation.suspected_issue.is_not(None))
             .group_by(FieldObservation.suspected_issue)
         ).all()
     )
     needs_review = (
         db.scalar(
             select(func.count(FieldObservation.id)).where(
-                FieldObservation.needs_human_review.is_(True)
+                org_obs, FieldObservation.needs_human_review.is_(True)
             )
         )
         or 0
     )
     escalations_sent = (
-        db.scalar(select(func.count(Escalation.id)).where(Escalation.status == "sent")) or 0
+        db.scalar(
+            select(func.count(Escalation.id)).where(
+                Escalation.organization_id == organization_id,
+                Escalation.status == "sent",
+            )
+        )
+        or 0
     )
     verified = (
         db.scalar(
             select(func.count(FieldObservation.id)).where(
-                FieldObservation.human_verified.is_(True)
+                org_obs, FieldObservation.human_verified.is_(True)
             )
         )
         or 0
@@ -52,21 +64,23 @@ def summary(db: Session) -> dict:
     # --- Human-centered (MVP) aggregates ---
     by_event_type = dict(
         db.execute(
-            select(FieldObservation.event_type, func.count(FieldObservation.id)).group_by(
-                FieldObservation.event_type
-            )
+            select(FieldObservation.event_type, func.count(FieldObservation.id))
+            .where(org_obs)
+            .group_by(FieldObservation.event_type)
         ).all()
     )
     photo_count = (
         db.scalar(
-            select(func.count(FieldObservation.id)).where(FieldObservation.image_url.is_not(None))
+            select(func.count(FieldObservation.id)).where(
+                org_obs, FieldObservation.image_url.is_not(None)
+            )
         )
         or 0
     )
     pending_review = (
         db.scalar(
             select(func.count(FieldObservation.id)).where(
-                FieldObservation.review_status == "pending_review"
+                org_obs, FieldObservation.review_status == "pending_review"
             )
         )
         or 0
@@ -74,7 +88,7 @@ def summary(db: Session) -> dict:
     follow_ups_pending = (
         db.scalar(
             select(func.count(FieldObservation.id)).where(
-                FieldObservation.follow_up_needed.is_(True)
+                org_obs, FieldObservation.follow_up_needed.is_(True)
             )
         )
         or 0
@@ -97,10 +111,13 @@ def summary(db: Session) -> dict:
     }
 
 
-def recent_observations(db: Session, limit: int = 20) -> list[FieldObservation]:
+def recent_observations(
+    db: Session, *, organization_id: int, limit: int = 20
+) -> list[FieldObservation]:
     return list(
         db.execute(
             select(FieldObservation)
+            .where(FieldObservation.organization_id == organization_id)
             .order_by(FieldObservation.observed_at.desc())
             .limit(limit)
         )
@@ -112,6 +129,7 @@ def recent_observations(db: Session, limit: int = 20) -> list[FieldObservation]:
 def gallery(
     db: Session,
     *,
+    organization_id: int,
     lot_id: Optional[int] = None,
     severity: Optional[str] = None,
     suspected_issue: Optional[str] = None,
@@ -120,8 +138,9 @@ def gallery(
     limit: int = 60,
 ) -> list[FieldObservation]:
     stmt = select(FieldObservation).where(
+        FieldObservation.organization_id == organization_id,
         (FieldObservation.thumbnail_url.is_not(None))
-        | (FieldObservation.image_url.is_not(None))
+        | (FieldObservation.image_url.is_not(None)),
     )
     if lot_id:
         stmt = stmt.where(FieldObservation.lot_id == lot_id)
@@ -140,7 +159,7 @@ def gallery(
 _SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0}
 
 
-def lot_risk_ranking(db: Session, limit: int = 20) -> list[dict]:
+def lot_risk_ranking(db: Session, *, organization_id: int, limit: int = 20) -> list[dict]:
     """Rank lots by a simple risk score = sum of severity weights."""
     rows = db.execute(
         select(
@@ -149,7 +168,10 @@ def lot_risk_ranking(db: Session, limit: int = 20) -> list[dict]:
             func.count(FieldObservation.id),
             func.max(FieldObservation.observed_at),
         )
-        .where(FieldObservation.lot_id.is_not(None))
+        .where(
+            FieldObservation.organization_id == organization_id,
+            FieldObservation.lot_id.is_not(None),
+        )
         .group_by(FieldObservation.lot_id, FieldObservation.severity)
     ).all()
 
@@ -163,9 +185,11 @@ def lot_risk_ranking(db: Session, limit: int = 20) -> list[dict]:
         if last_seen and (entry["last_observed_at"] is None or last_seen > entry["last_observed_at"]):
             entry["last_observed_at"] = last_seen
 
-    # Attach lot codes.
+    # Attach lot codes (tenant-checked: a mismatched lot is treated as unknown).
     for lot_id, entry in agg.items():
         lot = db.get(Lot, lot_id)
+        if lot is not None and lot.organization_id != organization_id:
+            lot = None
         entry["lot_code"] = lot.lot_code if lot else None
         entry["farm_id"] = lot.farm_id if lot else None
 
@@ -173,10 +197,11 @@ def lot_risk_ranking(db: Session, limit: int = 20) -> list[dict]:
     return ranked[:limit]
 
 
-def map_points(db: Session) -> list[MapPoint]:
+def map_points(db: Session, *, organization_id: int) -> list[MapPoint]:
     rows = (
         db.execute(
             select(FieldObservation).where(
+                FieldObservation.organization_id == organization_id,
                 FieldObservation.latitude.is_not(None),
                 FieldObservation.longitude.is_not(None),
             )
@@ -198,14 +223,17 @@ def map_points(db: Session) -> list[MapPoint]:
     ]
 
 
-def lot_detail(db: Session, lot_id: int) -> Optional[dict]:
+def lot_detail(db: Session, lot_id: int, *, organization_id: int) -> Optional[dict]:
     lot = db.get(Lot, lot_id)
-    if not lot:
-        return None
+    if not lot or lot.organization_id != organization_id:
+        return None  # cross-org ids must look nonexistent
     obs = list(
         db.execute(
             select(FieldObservation)
-            .where(FieldObservation.lot_id == lot_id)
+            .where(
+                FieldObservation.lot_id == lot_id,
+                FieldObservation.organization_id == organization_id,
+            )
             .order_by(FieldObservation.observed_at.desc())
         )
         .scalars()

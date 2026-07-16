@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from app.db import SessionLocal, init_db
 from app.models.database import Farm, Lot
+from app.services import rbac_service
 
 
 def run() -> None:
@@ -15,17 +16,24 @@ def run() -> None:
         if db.query(Farm).first():
             print("Seed data already present; skipping.")
             return
+        # Phase 1: every tenant row requires an organization. Seed data lands
+        # in the default org (same slug the seeded admin is attached to).
+        org = rbac_service.get_or_create_organization(
+            db, name="Default Organization", slug="default"
+        )
         farm = Farm(
             name="Rancho El Agave",
             municipality="Tequila",
             state="Jalisco",
             owner_name="Cooperativa Demo",
+            organization_id=org.id,
         )
         db.add(farm)
         db.flush()
         lots = [
             Lot(
                 farm_id=farm.id,
+                organization_id=org.id,
                 lot_code="TEQ-01",
                 crop_type="agave_azul",
                 estimated_age_months=36,
@@ -34,6 +42,7 @@ def run() -> None:
             ),
             Lot(
                 farm_id=farm.id,
+                organization_id=org.id,
                 lot_code="TEQ-02",
                 crop_type="agave_azul",
                 estimated_age_months=18,
@@ -43,7 +52,7 @@ def run() -> None:
         ]
         db.add_all(lots)
         db.commit()
-        print(f"Seeded farm '{farm.name}' with {len(lots)} lots.")
+        print(f"Seeded farm '{farm.name}' with {len(lots)} lots (org #{org.id}).")
     finally:
         db.close()
 

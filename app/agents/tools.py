@@ -44,8 +44,16 @@ def tool_fetch_weather(latitude: float, longitude: float, ts: Optional[datetime]
     return weather_service.fetch_weather(latitude, longitude, ts)
 
 
-def tool_match_lot(db: Session, latitude: Optional[float], longitude: Optional[float]):
-    return lot_matching_service.match_lot(db, latitude, longitude)
+def tool_match_lot(
+    db: Session,
+    latitude: Optional[float],
+    longitude: Optional[float],
+    *,
+    organization_id: int,
+):
+    return lot_matching_service.match_lot(
+        db, latitude, longitude, organization_id=organization_id
+    )
 
 
 def tool_create_observation(db: Session, **kwargs) -> FieldObservation:

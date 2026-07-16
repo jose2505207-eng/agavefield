@@ -7,6 +7,7 @@ import { DemoBadge } from "@/components/demo-badge";
 import { EmptyState } from "@/components/empty-state";
 import { AccessDeniedState, LegacyAdminNotice } from "@/components/access-denied-state";
 import { MemberManagementTable } from "@/components/member-management-table";
+import { CreateUserPanel } from "@/components/create-user-panel";
 import { useAuth } from "@/lib/auth";
 import { listMembers } from "@/lib/api";
 import type { Member, PermissionKey } from "@/lib/rbac";
@@ -47,17 +48,22 @@ export default function MembersPage() {
         )
       ) : !members ? (
         <div className="h-64 animate-pulse rounded-2xl border border-line bg-white" />
-      ) : members.length === 0 ? (
-        <EmptyState icon={Users2} title="No members yet" description="Invite people to your organization to get started." />
       ) : (
-        <>
-          {isDemo && (
-            <p className="mb-4 text-xs text-ink-muted">
-              Demo organization — editing is blocked server-side. Try the editor to see the read-only guard.
-            </p>
+        <div className="space-y-4">
+          {canManage && <CreateUserPanel onCreated={load} />}
+          {members.length === 0 ? (
+            <EmptyState icon={Users2} title="No members yet" description="Invite people to your organization to get started." />
+          ) : (
+            <>
+              {isDemo && (
+                <p className="text-xs text-ink-muted">
+                  Demo organization — editing is blocked server-side. Try the editor to see the read-only guard.
+                </p>
+              )}
+              <MemberManagementTable members={members} canManage={canManage} onChanged={load} />
+            </>
           )}
-          <MemberManagementTable members={members} canManage={canManage} onChanged={load} />
-        </>
+        </div>
       )}
     </>
   );

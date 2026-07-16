@@ -101,7 +101,8 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     token, _session = auth_service.create_session(db, user)
     audit_service.log(
         db, entity_type="app_user", entity_id=user.id, action="login",
-        changed_by=user.username, ip_address=ip, user_agent=ua,
+        organization_id=user.organization_id, changed_by=user.username,
+        changed_by_user_id=user.id, ip_address=ip, user_agent=ua,
     )
     db.commit()
     return {"token": token, "user": auth_service.public_user(user)}
@@ -137,10 +138,14 @@ def logout(
             auth_service.revoke_all_for_user(db, payload.get("sub", ""))
         else:
             auth_service.revoke_session(db, payload.get("jti"))
+        user = auth_service.get_user(db, payload.get("sub", ""))
         audit_service.log(
-            db, entity_type="app_user", entity_id=None,
+            db, entity_type="app_user", entity_id=user.id if user else None,
             action="logout_all" if all_sessions else "logout",
-            changed_by=payload.get("sub"), ip_address=_client_ip(request),
+            organization_id=user.organization_id if user else None,
+            changed_by=payload.get("sub"),
+            changed_by_user_id=user.id if user else None,
+            ip_address=_client_ip(request),
         )
         db.commit()
     return {"ok": True}
@@ -175,7 +180,9 @@ def password_reset_request(
                 pass
         audit_service.log(
             db, entity_type="app_user", entity_id=user.id,
-            action="password_reset_requested", changed_by=username, ip_address=ip,
+            action="password_reset_requested",
+            organization_id=user.organization_id, changed_by=username,
+            changed_by_user_id=user.id, ip_address=ip,
         )
         db.commit()
     return {"ok": True}
@@ -189,9 +196,13 @@ def password_reset_confirm(
     token, and revoke existing sessions. Returns ``{"ok": bool, "reason"?}``."""
     result = auth_service.reset_password(db, payload.token, payload.new_password)
     if result.get("ok"):
+        user = auth_service.get_user(db, result.get("username", ""))
         audit_service.log(
             db, entity_type="app_user", entity_id=result.get("user_id"),
-            action="password_reset", changed_by=result.get("username"),
+            action="password_reset",
+            organization_id=user.organization_id if user else None,
+            changed_by=result.get("username"),
+            changed_by_user_id=result.get("user_id"),
             ip_address=_client_ip(request),
         )
         db.commit()
@@ -222,7 +233,8 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     token, _session = auth_service.create_session(db, user)
     audit_service.log(
         db, entity_type="app_user", entity_id=user.id, action="register",
-        changed_by=user.username, ip_address=_client_ip(request),
+        organization_id=result.get("organization_id"), changed_by=user.username,
+        changed_by_user_id=user.id, ip_address=_client_ip(request),
     )
     db.commit()
     return {"token": token, "user": auth_service.public_user(user)}

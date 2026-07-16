@@ -28,4 +28,5 @@ purposeful placeholders for later phases.
 
 ## Deploy
 Separate Vercel project, **Root Directory = `web/`** (the repo root keeps deploying
-the FastAPI API). Set `NEXT_PUBLIC_API_BASE_URL` (and later a server-only `API_KEY`).
+the FastAPI API). Set `NEXT_PUBLIC_API_BASE_URL`. No API key: the frontend
+authenticates humans only via per-user session tokens (httpOnly cookie).

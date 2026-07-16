@@ -102,23 +102,28 @@ def test_login_endpoint_and_me(db):
 
 
 # --- demo accounts are read-only (enforced server-side) ---
-def test_demo_token_blocks_writes_but_allows_reads(db):
+def test_demo_token_blocks_writes_but_allows_reads(db, org_a):
+    from app.services import demo_seed_service
+
+    auth_service.seed_users(db)
+    demo_seed_service.seed_demo_org(db)  # gives DEMO a home org + admin membership
     c = _client()
-    demo_token = auth_service.create_token({"sub": "DEMO", "role": "admin", "is_demo": True})
-    real_token = auth_service.create_token({"sub": "boss", "role": "admin", "is_demo": False})
-    hdr = lambda t: {"Authorization": f"Bearer {t}"}
+    r = c.post("/api/auth/login",
+               json={"username": settings.demo_username, "password": settings.demo_password})
+    assert r.status_code == 200, r.text
+    demo_hdr = {"Authorization": f"Bearer {r.json()['token']}"}
     body = {"product_name": "Urea", "carbon_factor_value": 2.0,
             "carbon_factor_unit": "kgCO2e_per_kg_product"}
 
-    # demo: reads pass, writes are refused
-    assert c.get("/api/products", headers=hdr(demo_token)).status_code == 200
-    assert c.post("/api/products", json=body, headers=hdr(demo_token)).status_code == 403
+    # demo: reads pass, writes are refused (authoritative server-side guard)
+    assert c.get("/api/products", headers=demo_hdr).status_code == 200
+    assert c.post("/api/products", json=body, headers=demo_hdr).status_code == 403
 
-    # non-demo session can write
-    assert c.post("/api/products", json=body, headers=hdr(real_token)).status_code == 201
+    # a real (non-demo) org admin session can write
+    assert c.post("/api/products", json=body, headers=org_a.headers).status_code == 201
 
-    # no session token at all → unaffected by the demo guard (open dev mode)
-    assert c.post("/api/products", json=body).status_code == 201
+    # no session token at all → 401 (open mode is gone since Phase 1)
+    assert c.post("/api/products", json=body).status_code == 401
 
 
 # --- server-side session revocation ---

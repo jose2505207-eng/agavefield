@@ -3,6 +3,9 @@
 A passport aggregates the latest health & risk state plus history. The Hermes
 flow upserts a passport per observation: by explicit id, else by lot (+zone),
 else by GPS proximity, else it creates a new one.
+
+All lookups/creations are tenant-scoped: callers pass the resolved
+``organization_id`` (never a client-supplied one) and every query filters on it.
 """
 from __future__ import annotations
 
@@ -39,26 +42,42 @@ _GPS_MATCH_KM = 0.05  # ~50 m: same plant/zone cluster
 
 
 def generate_passport_code(db: Session, prefix: str = "AGV") -> str:
+    # Global (cross-org) counter on purpose: passport_code is globally unique.
     count = db.scalar(select(func.count(AgavePassport.id))) or 0
     return f"{prefix}-{count + 1:05d}"
 
 
-def get_passport(db: Session, passport_id: int) -> Optional[AgavePassport]:
-    return db.get(AgavePassport, passport_id)
+def get_passport(
+    db: Session, passport_id: int, *, organization_id: int
+) -> Optional[AgavePassport]:
+    p = db.get(AgavePassport, passport_id)
+    if p is None or p.organization_id != organization_id:
+        return None  # cross-org ids must look nonexistent
+    return p
 
 
-def list_passports(db: Session, limit: int = 200) -> list[AgavePassport]:
+def list_passports(
+    db: Session, *, organization_id: int, limit: int = 200
+) -> list[AgavePassport]:
     return list(
-        db.execute(select(AgavePassport).order_by(AgavePassport.updated_at.desc()).limit(limit))
+        db.execute(
+            select(AgavePassport)
+            .where(AgavePassport.organization_id == organization_id)
+            .order_by(AgavePassport.updated_at.desc())
+            .limit(limit)
+        )
         .scalars()
         .all()
     )
 
 
-def create_passport(db: Session, **fields) -> AgavePassport:
+def create_passport(db: Session, *, organization_id: int, **fields) -> AgavePassport:
     if not fields.get("passport_code"):
         fields["passport_code"] = generate_passport_code(db)
-    p = AgavePassport(**{k: v for k, v in fields.items() if v is not None})
+    p = AgavePassport(
+        organization_id=organization_id,
+        **{k: v for k, v in fields.items() if v is not None},
+    )
     db.add(p)
     db.flush()
     return p
@@ -67,25 +86,31 @@ def create_passport(db: Session, **fields) -> AgavePassport:
 def get_or_create_for_observation(
     db: Session,
     *,
+    organization_id: int,
     lot: Optional[Lot],
     latitude: Optional[float],
     longitude: Optional[float],
     field_name: Optional[str] = None,
     zone_name: Optional[str] = None,
 ) -> AgavePassport:
-    # 1) Existing passport for this lot.
+    # 1) Existing passport for this lot (same tenant only).
     if lot is not None:
         existing = db.execute(
-            select(AgavePassport).where(AgavePassport.lot_id == lot.id)
+            select(AgavePassport).where(
+                AgavePassport.lot_id == lot.id,
+                AgavePassport.organization_id == organization_id,
+            )
         ).scalars().first()
         if existing:
             return existing
 
-    # 2) Nearest passport within the GPS cluster radius.
+    # 2) Nearest passport within the GPS cluster radius (same tenant only).
     if latitude is not None and longitude is not None:
         for p in db.execute(
             select(AgavePassport).where(
-                AgavePassport.latitude.is_not(None), AgavePassport.longitude.is_not(None)
+                AgavePassport.organization_id == organization_id,
+                AgavePassport.latitude.is_not(None),
+                AgavePassport.longitude.is_not(None),
             )
         ).scalars():
             if _haversine_km(latitude, longitude, p.latitude, p.longitude) <= _GPS_MATCH_KM:
@@ -94,6 +119,7 @@ def get_or_create_for_observation(
     # 3) Create a new passport.
     return create_passport(
         db,
+        organization_id=organization_id,
         lot_id=lot.id if lot else None,
         farm_id=lot.farm_id if lot else None,
         lot_name=lot.lot_code if lot else None,
@@ -123,8 +149,10 @@ def update_from_observation(
     return passport
 
 
-def update_passport(db: Session, passport_id: int, **fields) -> Optional[AgavePassport]:
-    p = db.get(AgavePassport, passport_id)
+def update_passport(
+    db: Session, passport_id: int, *, organization_id: int, **fields
+) -> Optional[AgavePassport]:
+    p = get_passport(db, passport_id, organization_id=organization_id)
     if not p:
         return None
     for k, v in fields.items():
@@ -134,13 +162,16 @@ def update_passport(db: Session, passport_id: int, **fields) -> Optional[AgavePa
     return p
 
 
-def get_photos(db: Session, passport_id: int) -> list[FieldObservation]:
+def get_photos(
+    db: Session, passport_id: int, *, organization_id: int
+) -> list[FieldObservation]:
     """Chronological photo history for a passport (oldest first)."""
     return list(
         db.execute(
             select(FieldObservation)
             .where(
                 FieldObservation.passport_id == passport_id,
+                FieldObservation.organization_id == organization_id,
                 FieldObservation.image_url.is_not(None),
             )
             .order_by(FieldObservation.observed_at.asc())

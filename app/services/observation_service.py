@@ -7,6 +7,7 @@ original AI output (requirement 12).
 """
 from __future__ import annotations
 
+import inspect
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
@@ -28,12 +29,77 @@ from app.services import lot_matching_service, weather_service
 logger = logging.getLogger("agave.observation")
 
 
+def _passport_for_observation(
+    db: Session,
+    *,
+    lot: Optional[Lot],
+    latitude: Optional[float],
+    longitude: Optional[float],
+    organization_id: int,
+):
+    """Org-scoped passport get-or-create.
+
+    Transitional bridge: the passport slice re-signs
+    ``passport_service.get_or_create_for_observation`` with a required
+    ``organization_id`` keyword. Until that lands we replicate the scoped
+    get-or-create here (its legacy version would insert a passport without an
+    organization_id, which the NOT NULL tenant column now rejects).
+    """
+    from app.services import passport_service  # local: avoid cycles
+
+    fn = passport_service.get_or_create_for_observation
+    if "organization_id" in inspect.signature(fn).parameters:
+        return fn(
+            db,
+            lot=lot,
+            latitude=latitude,
+            longitude=longitude,
+            organization_id=organization_id,
+        )
+
+    # Legacy fallback (same matching rules, org-scoped).
+    if lot is not None:
+        existing = db.execute(
+            select(AgavePassport).where(
+                AgavePassport.lot_id == lot.id,
+                AgavePassport.organization_id == organization_id,
+            )
+        ).scalars().first()
+        if existing:
+            return existing
+    if latitude is not None and longitude is not None:
+        for p in db.execute(
+            select(AgavePassport).where(
+                AgavePassport.latitude.is_not(None),
+                AgavePassport.longitude.is_not(None),
+                AgavePassport.organization_id == organization_id,
+            )
+        ).scalars():
+            if (
+                passport_service._haversine_km(latitude, longitude, p.latitude, p.longitude)
+                <= passport_service._GPS_MATCH_KM
+            ):
+                return p
+    return passport_service.create_passport(
+        db,
+        organization_id=organization_id,
+        lot_id=lot.id if lot else None,
+        farm_id=lot.farm_id if lot else None,
+        lot_name=lot.lot_code if lot else None,
+        latitude=latitude,
+        longitude=longitude,
+        estimated_age_months=lot.estimated_age_months if lot else None,
+        label=(lot.lot_code if lot else "Field observation"),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Users
 # --------------------------------------------------------------------------- #
 def get_or_create_user(
     db: Session,
     *,
+    organization_id: int,
     telegram_user_id: Optional[str] = None,
     whatsapp_phone: Optional[str] = None,
     full_name: Optional[str] = None,
@@ -41,15 +107,22 @@ def get_or_create_user(
     user = None
     if telegram_user_id:
         user = db.execute(
-            select(User).where(User.telegram_user_id == str(telegram_user_id))
+            select(User).where(
+                User.telegram_user_id == str(telegram_user_id),
+                User.organization_id == organization_id,
+            )
         ).scalar_one_or_none()
     elif whatsapp_phone:
         user = db.execute(
-            select(User).where(User.whatsapp_phone == whatsapp_phone)
+            select(User).where(
+                User.whatsapp_phone == whatsapp_phone,
+                User.organization_id == organization_id,
+            )
         ).scalar_one_or_none()
     if user:
         return user
     user = User(
+        organization_id=organization_id,
         telegram_user_id=str(telegram_user_id) if telegram_user_id else None,
         whatsapp_phone=whatsapp_phone,
         full_name=full_name,
@@ -66,6 +139,7 @@ def get_or_create_user(
 def create_observation(
     db: Session,
     *,
+    organization_id: int,
     hermes: HermesOutput,
     model_name: str,
     raw_json: dict,
@@ -80,12 +154,17 @@ def create_observation(
     observed_at: Optional[datetime] = None,
     fetch_weather: bool = True,
 ) -> FieldObservation:
-    # 1) Lot matching (if not explicitly provided).
+    # 1) Lot matching (if not explicitly provided). Cross-org lot ids are
+    #    treated as unknown (no match), never trusted.
     lot: Optional[Lot] = None
     if lot_id:
         lot = db.get(Lot, lot_id)
+        if lot is not None and lot.organization_id != organization_id:
+            lot = None
     elif latitude is not None and longitude is not None:
-        lot = lot_matching_service.match_lot(db, latitude, longitude)
+        lot = lot_matching_service.match_lot(
+            db, latitude, longitude, organization_id=organization_id
+        )
 
     # Validation rules: low confidence OR high/critical severity force review.
     high_severity = hermes.severity.value in ("high", "critical")
@@ -94,6 +173,7 @@ def create_observation(
     )
 
     obs = FieldObservation(
+        organization_id=organization_id,
         user_id=user_id,
         lot_id=lot.id if lot else None,
         farm_id=lot.farm_id if lot else None,
@@ -123,6 +203,7 @@ def create_observation(
     # 2) Immutable model-output log (never overwritten).
     db.add(
         ModelOutput(
+            organization_id=organization_id,
             observation_id=obs.id,
             model_name=model_name,
             raw_json=raw_json,
@@ -134,7 +215,11 @@ def create_observation(
     if fetch_weather and latitude is not None and longitude is not None:
         wdata = weather_service.fetch_weather(latitude, longitude, observed_at)
         if wdata:
-            db.add(WeatherSnapshot(observation_id=obs.id, **wdata))
+            db.add(
+                WeatherSnapshot(
+                    organization_id=organization_id, observation_id=obs.id, **wdata
+                )
+            )
 
     db.flush()
     logger.info(
@@ -149,13 +234,23 @@ def create_observation(
 # --------------------------------------------------------------------------- #
 # Human-in-the-loop
 # --------------------------------------------------------------------------- #
-def verify_observation(db: Session, observation_id: int, payload: VerifyRequest) -> FieldObservation:
+def _get_scoped(db: Session, observation_id: int, organization_id: int) -> FieldObservation:
+    """Fetch by pk and verify tenant; a cross-org id looks nonexistent."""
     obs = db.get(FieldObservation, observation_id)
-    if not obs:
+    if not obs or obs.organization_id != organization_id:
         raise ValueError(f"Observation {observation_id} not found")
+    return obs
+
+
+def verify_observation(
+    db: Session, observation_id: int, payload: VerifyRequest, *, organization_id: int
+) -> FieldObservation:
+    obs = _get_scoped(db, observation_id, organization_id)
     obs.human_verified = payload.human_verified
     if payload.lot_id is not None:
         lot = db.get(Lot, payload.lot_id)
+        if lot is not None and lot.organization_id != organization_id:
+            raise ValueError(f"Lot {payload.lot_id} not found")
         obs.lot_id = payload.lot_id
         obs.farm_id = lot.farm_id if lot else obs.farm_id
     if payload.status:
@@ -167,7 +262,9 @@ def verify_observation(db: Session, observation_id: int, payload: VerifyRequest)
     return obs
 
 
-def validate_observation(db: Session, observation_id: int, payload) -> FieldObservation:
+def validate_observation(
+    db: Session, observation_id: int, payload, *, organization_id: int
+) -> FieldObservation:
     """Human validation queue action: confirm / correct / reject.
 
     Records an immutable ``HumanValidation`` row (training data) and updates the
@@ -175,12 +272,11 @@ def validate_observation(db: Session, observation_id: int, payload) -> FieldObse
     """
     from app.models.database import HumanValidation
 
-    obs = db.get(FieldObservation, observation_id)
-    if not obs:
-        raise ValueError(f"Observation {observation_id} not found")
+    obs = _get_scoped(db, observation_id, organization_id)
 
     db.add(
         HumanValidation(
+            organization_id=organization_id,
             observation_id=obs.id,
             status=payload.status,
             original_diagnosis=obs.diagnosis,
@@ -216,10 +312,13 @@ def validate_observation(db: Session, observation_id: int, payload) -> FieldObse
     return obs
 
 
-def observations_needing_review(db: Session, limit: int = 100) -> list[FieldObservation]:
+def observations_needing_review(
+    db: Session, limit: int = 100, *, organization_id: int
+) -> list[FieldObservation]:
     return list(
         db.execute(
             select(FieldObservation)
+            .where(FieldObservation.organization_id == organization_id)
             .where(FieldObservation.needs_human_review.is_(True))
             .where(FieldObservation.human_validation_status == "pending")
             .order_by(FieldObservation.observed_at.desc())
@@ -230,15 +329,15 @@ def observations_needing_review(db: Session, limit: int = 100) -> list[FieldObse
     )
 
 
-def correct_observation(db: Session, observation_id: int, payload: CorrectRequest) -> FieldObservation:
+def correct_observation(
+    db: Session, observation_id: int, payload: CorrectRequest, *, organization_id: int
+) -> FieldObservation:
     """Store an agronomist correction as training-quality feedback.
 
     The original AI output in ``model_outputs`` is preserved untouched; we only
     update the working observation fields and record the human note.
     """
-    obs = db.get(FieldObservation, observation_id)
-    if not obs:
-        raise ValueError(f"Observation {observation_id} not found")
+    obs = _get_scoped(db, observation_id, organization_id)
 
     obs.human_correction = payload.human_correction
     obs.human_verified = True
@@ -258,10 +357,13 @@ def correct_observation(db: Session, observation_id: int, payload: CorrectReques
 # --------------------------------------------------------------------------- #
 # Queries
 # --------------------------------------------------------------------------- #
-def get_observation(db: Session, observation_id: int) -> Optional[FieldObservation]:
+def get_observation(
+    db: Session, observation_id: int, *, organization_id: int
+) -> Optional[FieldObservation]:
     return db.execute(
         select(FieldObservation)
         .where(FieldObservation.id == observation_id)
+        .where(FieldObservation.organization_id == organization_id)
         .options(
             selectinload(FieldObservation.weather_snapshots),
             selectinload(FieldObservation.escalations),
@@ -273,6 +375,7 @@ def get_observation(db: Session, observation_id: int) -> Optional[FieldObservati
 def list_observations(
     db: Session,
     *,
+    organization_id: int,
     severity: Optional[str] = None,
     suspected_issue: Optional[str] = None,
     lot_id: Optional[int] = None,
@@ -280,7 +383,9 @@ def list_observations(
     limit: int = 100,
     offset: int = 0,
 ) -> list[FieldObservation]:
-    stmt = select(FieldObservation)
+    stmt = select(FieldObservation).where(
+        FieldObservation.organization_id == organization_id
+    )
     if severity:
         stmt = stmt.where(FieldObservation.severity == severity)
     if suspected_issue:
@@ -297,13 +402,14 @@ def list_observations(
 # Location capture (Telegram one-tap "Share location")
 # --------------------------------------------------------------------------- #
 def latest_unlocated_observation(
-    db: Session, user_id: int, within_minutes: int = 120
+    db: Session, user_id: int, within_minutes: int = 120, *, organization_id: int
 ) -> Optional[FieldObservation]:
     """Most recent observation by this user that still lacks coordinates."""
     since = datetime.utcnow() - timedelta(minutes=within_minutes)
     return db.execute(
         select(FieldObservation)
         .where(
+            FieldObservation.organization_id == organization_id,
             FieldObservation.user_id == user_id,
             FieldObservation.latitude.is_(None),
             FieldObservation.observed_at >= since,
@@ -316,6 +422,7 @@ def latest_unlocated_observation(
 def create_evidence_record(
     db: Session,
     *,
+    organization_id: int,
     manual_note: Optional[str] = None,
     event_type: str = "observation",
     process_type: Optional[str] = None,
@@ -339,7 +446,7 @@ def create_evidence_record(
     optional process/treatment, responsible person and follow-up. AI columns are
     left at neutral defaults (no diagnosis/confidence/severity).
     """
-    from app.services import passport_service, task_service  # local: avoid cycles
+    from app.services import task_service  # local: avoid cycles
 
     if hasattr(event_type, "value"):
         event_type = event_type.value
@@ -347,11 +454,16 @@ def create_evidence_record(
     lot: Optional[Lot] = None
     if lot_id:
         lot = db.get(Lot, lot_id)
+        if lot is not None and lot.organization_id != organization_id:
+            lot = None
     elif latitude is not None and longitude is not None:
-        lot = lot_matching_service.match_lot(db, latitude, longitude)
+        lot = lot_matching_service.match_lot(
+            db, latitude, longitude, organization_id=organization_id
+        )
 
     observed = observed_at or datetime.utcnow()
     obs = FieldObservation(
+        organization_id=organization_id,
         user_id=user_id,
         lot_id=lot.id if lot else None,
         farm_id=lot.farm_id if lot else None,
@@ -379,9 +491,15 @@ def create_evidence_record(
     # Passport linking (timeline memory) — no AI health/risk scoring.
     if passport_id:
         passport = db.get(AgavePassport, passport_id)
+        if passport is not None and passport.organization_id != organization_id:
+            passport = None  # cross-org passport ids look nonexistent
     else:
-        passport = passport_service.get_or_create_for_observation(
-            db, lot=lot, latitude=latitude, longitude=longitude
+        passport = _passport_for_observation(
+            db,
+            lot=lot,
+            latitude=latitude,
+            longitude=longitude,
+            organization_id=organization_id,
         )
     if passport:
         obs.passport_id = passport.id
@@ -393,12 +511,17 @@ def create_evidence_record(
     if fetch_weather and latitude is not None and longitude is not None:
         wdata = weather_service.fetch_weather(latitude, longitude, observed)
         if wdata:
-            db.add(WeatherSnapshot(observation_id=obs.id, **wdata))
+            db.add(
+                WeatherSnapshot(
+                    organization_id=organization_id, observation_id=obs.id, **wdata
+                )
+            )
 
     # Human-requested follow-up becomes a task.
     if follow_up_needed:
         task_service.create_task(
             db,
+            organization_id=organization_id,
             passport_id=obs.passport_id,
             observation_id=obs.id,
             title=f"Follow-up: {event_type.replace('_', ' ')}",
@@ -413,7 +536,9 @@ def create_evidence_record(
     return obs
 
 
-def review_record(db: Session, observation_id: int, payload) -> FieldObservation:
+def review_record(
+    db: Session, observation_id: int, payload, *, organization_id: int
+) -> FieldObservation:
     """Field Notes Review: supervisor corrects/approves a human record.
 
     Replaces the AI validation queue. Records an immutable audit row.
@@ -421,9 +546,7 @@ def review_record(db: Session, observation_id: int, payload) -> FieldObservation
     from app.models.database import HumanValidation
     from app.services import task_service
 
-    obs = db.get(FieldObservation, observation_id)
-    if not obs:
-        raise ValueError(f"Observation {observation_id} not found")
+    obs = _get_scoped(db, observation_id, organization_id)
 
     if payload.event_type:
         obs.event_type = payload.event_type.value
@@ -440,6 +563,7 @@ def review_record(db: Session, observation_id: int, payload) -> FieldObservation
         obs.review_status = "needs_followup"
         task_service.create_task(
             db,
+            organization_id=organization_id,
             passport_id=obs.passport_id,
             observation_id=obs.id,
             title=f"Follow-up photo: {obs.event_type.replace('_', ' ')}",
@@ -457,6 +581,7 @@ def review_record(db: Session, observation_id: int, payload) -> FieldObservation
 
     db.add(
         HumanValidation(
+            organization_id=organization_id,
             observation_id=obs.id,
             status="approved" if payload.approved else "reviewed",
             corrected_label=obs.event_type,
@@ -469,10 +594,13 @@ def review_record(db: Session, observation_id: int, payload) -> FieldObservation
     return obs
 
 
-def records_pending_review(db: Session, limit: int = 100) -> list[FieldObservation]:
+def records_pending_review(
+    db: Session, limit: int = 100, *, organization_id: int
+) -> list[FieldObservation]:
     return list(
         db.execute(
             select(FieldObservation)
+            .where(FieldObservation.organization_id == organization_id)
             .where(FieldObservation.review_status == "pending_review")
             .order_by(FieldObservation.observed_at.desc())
             .limit(limit)
@@ -483,13 +611,14 @@ def records_pending_review(db: Session, limit: int = 100) -> list[FieldObservati
 
 
 def latest_note_pending_record(
-    db: Session, user_id: int, within_minutes: int = 180
+    db: Session, user_id: int, within_minutes: int = 180, *, organization_id: int
 ) -> Optional[FieldObservation]:
     """Most recent record by this user that still lacks a manual note."""
     since = datetime.utcnow() - timedelta(minutes=within_minutes)
     return db.execute(
         select(FieldObservation)
         .where(
+            FieldObservation.organization_id == organization_id,
             FieldObservation.user_id == user_id,
             FieldObservation.manual_note.is_(None),
             FieldObservation.observed_at >= since,
@@ -506,16 +635,19 @@ def set_observation_location(
 
     Re-runs lot matching + weather enrichment + passport linking (mirrors the
     enrichment in the Hermes pipeline) so a late location is as good as one
-    shared up front.
+    shared up front. Tenant comes from the observation row itself.
     """
     from app.services import passport_service  # local import avoids cycle
 
+    organization_id = observation.organization_id
     observation.latitude = latitude
     observation.longitude = longitude
 
     # Lot matching (only if not already tied to a lot).
     if observation.lot_id is None:
-        lot = lot_matching_service.match_lot(db, latitude, longitude)
+        lot = lot_matching_service.match_lot(
+            db, latitude, longitude, organization_id=organization_id
+        )
         if lot:
             observation.lot_id = lot.id
             observation.farm_id = lot.farm_id
@@ -523,12 +655,17 @@ def set_observation_location(
     # Weather snapshot (graceful: None on failure / no provider).
     wdata = weather_service.fetch_weather(latitude, longitude, observation.observed_at)
     if wdata:
-        db.add(WeatherSnapshot(observation_id=observation.id, **wdata))
+        db.add(
+            WeatherSnapshot(
+                organization_id=organization_id, observation_id=observation.id, **wdata
+            )
+        )
 
     # Passport: attach/refresh with the new coordinates.
     lot = db.get(Lot, observation.lot_id) if observation.lot_id else None
-    passport = passport_service.get_or_create_for_observation(
-        db, lot=lot, latitude=latitude, longitude=longitude
+    passport = _passport_for_observation(
+        db, lot=lot, latitude=latitude, longitude=longitude,
+        organization_id=organization_id,
     )
     observation.passport_id = passport.id
     passport_service.update_from_observation(db, passport, observation)

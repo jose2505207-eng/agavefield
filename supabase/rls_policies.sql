@@ -20,9 +20,23 @@
 -- WHAT THIS IS NOT
 -- ----------------
 -- * NOT a schema migration. It never CREATEs/DROPs/ALTERs a table or column.
---   Alembic (`alembic/versions/`, head `b4b8620239bc`) stays the single source
+--   Alembic (`alembic/versions/`, head `e7a9c4d5f6b8`) stays the single source
 --   of truth for the schema. This file only touches POLICIES + helper FUNCTIONS
 --   and toggles ENABLE ROW LEVEL SECURITY.
+--
+-- PHASE 1 (production-mes) NOTE — 2026-07-16
+-- ------------------------------------------
+-- Migration e7a9c4d5f6b8 denormalized a NOT NULL `organization_id` onto EVERY
+-- tenant table (including children previously scoped via parent joins:
+-- work_order_items, execution_records, photo_evidence, reviews, plus the whole
+-- observation layer, catalogs, timeline_events, and a nullable one on
+-- audit_logs). The parent-join policies below still work, but each such table
+-- can now use the simpler direct `organization_id = app_current_org_id()`
+-- predicate, and the previously "no tenant key" tables (timeline_events,
+-- audit_logs, catalogs, observation layer) are now coverable. The GUC contract
+-- is UNCHANGED. Regenerating the direct policies is roadmapped with the RLS
+-- wiring work; the app layer (TenantContext in app/api/rbac.py) remains
+-- authoritative.
 -- * NOT wired into the app connection lifecycle yet. It is OPT-IN: nothing sets
 --   the session GUCs described below until we choose to thread them through the
 --   SQLAlchemy connection/transaction. Until then, applying this file with the

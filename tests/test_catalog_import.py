@@ -3,15 +3,7 @@ from __future__ import annotations
 
 import io
 
-from fastapi.testclient import TestClient
-
 from app.services import catalog_service
-
-
-def _client():
-    from app.main import app
-    return TestClient(app)
-
 
 PRODUCTS_CSV = (
     "product_name,product_type,carbon_factor_value,carbon_factor_unit,allowed\n"
@@ -26,36 +18,35 @@ ACTIVITIES_CSV = (
 )
 
 
-def test_import_products_service(db):
-    summary = catalog_service.import_csv(db, "products", PRODUCTS_CSV)
+def test_import_products_service(db, org_a):
+    summary = catalog_service.import_csv(db, "products", PRODUCTS_CSV,
+                                         organization_id=org_a.org_id)
     db.commit()
     assert summary["imported"] == 2
     assert summary["skipped"] == 1
     assert summary["errors"] == []
-    names = {p.product_name for p in catalog_service.list_products(db)}
+    names = {p.product_name for p in catalog_service.list_products(db, organization_id=org_a.org_id)}
     assert {"Urea", "Compost"} <= names
 
 
-def test_import_rejects_unknown_kind(db):
+def test_import_rejects_unknown_kind(db, org_a):
     try:
-        catalog_service.import_csv(db, "widgets", PRODUCTS_CSV)
+        catalog_service.import_csv(db, "widgets", PRODUCTS_CSV, organization_id=org_a.org_id)
         assert False, "expected ValueError"
     except ValueError:
         pass
 
 
-def test_import_endpoint_activities(db):
-    c = _client()
+def test_import_endpoint_activities(db, client, auth_headers):
     files = {"file": ("activities.csv", io.BytesIO(ACTIVITIES_CSV.encode()), "text/csv")}
-    r = c.post("/api/catalog/import?kind=activities", files=files)
+    r = client.post("/api/catalog/import?kind=activities", files=files, headers=auth_headers)
     assert r.status_code == 200, r.text
     assert r.json()["imported"] == 1
-    acts = c.get("/api/activities").json()
+    acts = client.get("/api/activities", headers=auth_headers).json()
     assert any(a["activity_name"] == "Fertilization" for a in acts)
 
 
-def test_import_endpoint_rejects_empty(db):
-    c = _client()
+def test_import_endpoint_rejects_empty(db, client, auth_headers):
     files = {"file": ("empty.csv", io.BytesIO(b""), "text/csv")}
-    r = c.post("/api/catalog/import?kind=products", files=files)
+    r = client.post("/api/catalog/import?kind=products", files=files, headers=auth_headers)
     assert r.status_code == 400

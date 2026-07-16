@@ -27,12 +27,13 @@ logger = logging.getLogger("agave.execution")
 
 
 def override_carbon(db: Session, execution_id: int, *, value: float, reason: str,
-                    user: str = None) -> dict | None:
+                    user: str = None, organization_id: int,
+                    actor_user_id: int | None = None) -> dict | None:
     """Manual carbon override with reason + user + timestamp (audit-logged).
     Preserves the originally calculated value; only the override fields change."""
     er = db.get(ExecutionRecord, execution_id)
-    if not er:
-        return None
+    if not er or er.organization_id != organization_id:
+        return None  # cross-org ids look nonexistent (route answers 404)
     old = er.carbon_override_value
     er.carbon_override_value = value
     er.carbon_override_reason = reason
@@ -42,16 +43,21 @@ def override_carbon(db: Session, execution_id: int, *, value: float, reason: str
     audit_service.log(db, entity_type="execution_record", entity_id=er.id, action="override_carbon",
                       old_values={"carbon_override_value": old},
                       new_values={"carbon_override_value": value, "calculated": er.actual_carbon_kgco2e},
-                      changed_by=user, reason=reason)
+                      organization_id=organization_id, changed_by=user,
+                      changed_by_user_id=actor_user_id, reason=reason)
     return {"execution_record_id": er.id, "override_value": value,
             "calculated_value": er.actual_carbon_kgco2e}
 
 
 def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
+    # Token-authorized worker flow: every row created here inherits the tenant
+    # from the parent work order (there is no session on this path).
+    org_id = wo.organization_id
     # Capture one weather snapshot for the submission location (rain-first).
     weather_snap, weather_status = ops_weather_service.capture_snapshot(
         db, latitude=payload.gps_latitude, longitude=payload.gps_longitude,
         field_id=wo.field_id, lot_id=wo.lot_id, zone_id=wo.zone_id,
+        organization_id=org_id,
     )
     weather_id = weather_snap.id if weather_snap else None
 
@@ -73,8 +79,13 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
             total_product_value=s.actual_total_product_value, total_product_unit=s.actual_total_product_unit,
         )
 
-        # Completeness vs per-item requirements.
-        photos = [p for p in (db.get(PhotoEvidence, pid) for pid in s.evidence_photo_ids) if p]
+        # Completeness vs per-item requirements. Only photos uploaded against
+        # THIS work order count — a crafted id can't attach another order's
+        # (or another tenant's) evidence.
+        photos = [
+            p for p in (db.get(PhotoEvidence, pid) for pid in s.evidence_photo_ids)
+            if p and p.work_order_id == wo.id
+        ]
         warnings = []
         if item.requires_geolocation and payload.gps_latitude is None:
             warnings.append("missing_gps")
@@ -95,6 +106,7 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
 
         er = ExecutionRecord(
             work_order_id=wo.id, work_order_item_id=item.id,
+            organization_id=org_id,
             is_revision_of_id=prior_id,
             activity_id=item.activity_id, product_id=item.product_id,
             actual_surface_area_value=s.actual_surface_area_value,
@@ -127,11 +139,13 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
         audit_service.log(db, entity_type="execution_record", entity_id=er.id, action="submit",
                           new_values={"work_order_item_id": item.id, "carbon": total,
                                       "compliance": compliance, "warnings": warnings},
-                          changed_by=payload.submitted_by_name)
+                          organization_id=org_id, changed_by=payload.submitted_by_name,
+                          changed_by_email=payload.submitted_by_email)
         if wo.lot_id or wo.field_id:
             db.add(TimelineEvent(
                 entity_type="lot" if wo.lot_id else "field",
                 entity_id=wo.lot_id or wo.field_id,
+                organization_id=org_id,
                 event_type="activity_submitted",
                 title=f"Activity submitted ({wo.work_order_code})",
                 description=s.manual_note, event_datetime=datetime.utcnow(),
@@ -150,7 +164,9 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
     wo.submitted_at = datetime.utcnow()
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="submit",
-                      new_values={"executions": len(results)})
+                      new_values={"executions": len(results)},
+                      organization_id=org_id, changed_by=payload.submitted_by_name,
+                      changed_by_email=payload.submitted_by_email)
     logger.info("Work order %s submitted (%d executions, weather=%s)",
                 wo.work_order_code, len(results), weather_status)
     return {

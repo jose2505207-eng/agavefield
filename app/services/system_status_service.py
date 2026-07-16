@@ -25,7 +25,7 @@ from app.models.operations import (
 logger = logging.getLogger("agave.status")
 
 
-def status(db: Session, wo_ids: Optional[list] = None) -> dict:
+def status(db: Session, wo_ids: Optional[list] = None, *, organization_id: int) -> dict:
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
@@ -45,23 +45,24 @@ def status(db: Session, wo_ids: Optional[list] = None) -> dict:
         or (email == "resend" and bool(settings.resend_api_key))
     )
 
+    # Every count is org-scoped: the status page reports the CALLER's tenant,
+    # never global totals. ``wo_ids`` (member data_scope) narrows further.
     def _count(model, **f):
-        stmt = select(func.count(model.id))
+        stmt = select(func.count(model.id)).where(model.organization_id == organization_id)
         for k, v in f.items():
             stmt = stmt.where(getattr(model, k) == v)
         return db.scalar(stmt) or 0
 
-    # Org/data-scope-aware counts. ``wo_ids is None`` → no membership resolved
-    # (open / API-key / legacy) → unscoped totals, unchanged behaviour. A list
-    # restricts the work-order / execution counts to what the caller may see.
     def _wo_count():
-        stmt = select(func.count(WorkOrder.id))
+        stmt = select(func.count(WorkOrder.id)).where(
+            WorkOrder.organization_id == organization_id)
         if wo_ids is not None:
             stmt = stmt.where(WorkOrder.id.in_(wo_ids))
         return db.scalar(stmt) or 0
 
     def _exec_count(**f):
-        stmt = select(func.count(ExecutionRecord.id))
+        stmt = select(func.count(ExecutionRecord.id)).where(
+            ExecutionRecord.organization_id == organization_id)
         for k, v in f.items():
             stmt = stmt.where(getattr(ExecutionRecord, k) == v)
         if wo_ids is not None:

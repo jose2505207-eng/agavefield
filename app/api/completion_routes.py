@@ -24,9 +24,10 @@ logger = logging.getLogger("agave.api.completion")
 router = APIRouter(tags=["completion"])
 
 
-def _items_data(db: Session, work_order_id: int) -> list[dict]:
+def _items_data(db: Session, wo) -> list[dict]:
+    # Token-authorized path: the org scope comes from the resolved work order.
     data = []
-    for it in work_order_service.get_items(db, work_order_id):
+    for it in work_order_service.get_items(db, wo.id, organization_id=wo.organization_id):
         activity = db.get(Activity, it.activity_id)
         product = db.get(Product, it.product_id) if it.product_id else None
         data.append({
@@ -50,7 +51,7 @@ def completion_page(token: str, db: Session = Depends(get_db)):
     wo = work_order_service.find_by_token(db, token)
     if not wo:
         return HTMLResponse(_ERROR_PAGE, status_code=404)
-    items = _items_data(db, wo.id)
+    items = _items_data(db, wo)
     meta = " / ".join(str(x) for x in (wo.field_id, wo.lot_id, wo.zone_id) if x) or "—"
     page = (
         _PAGE
@@ -79,7 +80,7 @@ def completion_data(token: str, db: Session = Depends(get_db)):
             "manual_note_required": wo.manual_note_required,
             "geolocation_required": wo.geolocation_required,
         },
-        "items": _items_data(db, wo.id),
+        "items": _items_data(db, wo),
     }
 
 

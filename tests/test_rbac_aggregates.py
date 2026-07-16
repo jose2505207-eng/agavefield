@@ -5,7 +5,8 @@
 - New-tenant self-signup.
 - Organization scoping threaded through the AGGREGATE endpoints
   (/api/carbon/summary, /api/review-queue, /api/system/status): a scoped member
-  sees only their org's rows; a no-membership caller still sees everything.
+  sees only their org's rows; since Phase 1 there is no open mode, so an
+  unauthenticated caller is rejected outright (401).
 """
 from __future__ import annotations
 
@@ -70,6 +71,7 @@ def _execution(db, wo, carbon):
     er = ExecutionRecord(
         work_order_id=wo.id,
         work_order_item_id=1,  # FK not enforced on SQLite; carbon test needs no item
+        organization_id=wo.organization_id,
         actual_carbon_kgco2e=carbon,
         carbon_calculation_status="calculated",
         compliance_status="pending_review",
@@ -262,7 +264,7 @@ def _two_orgs_with_carbon(db):
     return org_a, org_b, wo_a, wo_b
 
 
-def test_carbon_summary_scoped_for_member_and_full_for_anonymous(db):
+def test_carbon_summary_scoped_for_member_and_401_for_anonymous(db):
     org_a, org_b, _, _ = _two_orgs_with_carbon(db)
     eng = _user(db, "eng-a", organization_id=org_a.id)
     rbac_service.create_member(db, organization_id=org_a.id, app_user_id=eng.id, role="engineer")
@@ -273,8 +275,8 @@ def test_carbon_summary_scoped_for_member_and_full_for_anonymous(db):
     scoped = c.get("/api/carbon/summary", headers=_hdr(token)).json()
     assert scoped["total_actual_kgco2e"] == 100.0  # only org A
 
-    full = c.get("/api/carbon/summary").json()  # no session → no filtering
-    assert full["total_actual_kgco2e"] == 600.0  # both orgs
+    # Phase 1: no open mode — an unauthenticated aggregate read is rejected.
+    assert c.get("/api/carbon/summary").status_code == 401
 
 
 def test_review_queue_scoped_for_member(db):
@@ -289,8 +291,7 @@ def test_review_queue_scoped_for_member(db):
     assert len(scoped) == 1
     assert {r["work_order_id"] for r in scoped} == {wo_a.id}
 
-    full = c.get("/api/review-queue").json()
-    assert len(full) == 2
+    assert c.get("/api/review-queue").status_code == 401
 
 
 def test_system_status_counts_scoped_for_member(db):
@@ -304,8 +305,7 @@ def test_system_status_counts_scoped_for_member(db):
     scoped = c.get("/api/system/status", headers=_hdr(token)).json()["counts"]
     assert scoped["work_orders"] == 1 and scoped["executions"] == 1
 
-    full = c.get("/api/system/status").json()["counts"]
-    assert full["work_orders"] == 2 and full["executions"] == 2
+    assert c.get("/api/system/status").status_code == 401
 
 
 def test_worker_scope_narrows_aggregate_further(db):

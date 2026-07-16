@@ -10,10 +10,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.rbac import require_tenant
+from app.api.rbac import require_tenant, tenant_context
 from app.db import get_db
-from app.models.operations import PhotoEvidence
+from app.models.operations import PhotoEvidence, WorkOrderItem
 from app.services import image_service, work_order_service
+from app.services.tenancy import TenantContext
 
 logger = logging.getLogger("agave.api.photos")
 router = APIRouter(prefix="/api/photos", tags=["photos"])
@@ -52,8 +53,16 @@ async def upload_photo(
         except ValueError:
             captured = None
 
+    # A client-supplied item id must belong to THIS work order (data integrity;
+    # cross-WO/cross-org references are dropped, not stored).
+    if work_order_item_id is not None:
+        item = db.get(WorkOrderItem, work_order_item_id)
+        if item is None or item.work_order_id != wo.id:
+            work_order_item_id = None
+
     photo = PhotoEvidence(
         file_url=stored.image_url, thumbnail_url=stored.thumbnail_url,
+        organization_id=wo.organization_id,  # token flow inherits the WO's tenant
         work_order_id=wo.id, work_order_item_id=work_order_item_id,
         field_id=wo.field_id, lot_id=wo.lot_id, zone_id=wo.zone_id,
         agave_passport_id=wo.agave_passport_id,
@@ -71,8 +80,9 @@ async def upload_photo(
 @router.get("", dependencies=[Depends(require_tenant)])
 def list_photos(work_order_id: Optional[int] = None, execution_record_id: Optional[int] = None,
                 lot_id: Optional[int] = None, limit: int = Query(200, le=500),
-                db: Session = Depends(get_db)):
-    stmt = select(PhotoEvidence)
+                db: Session = Depends(get_db),
+                ctx: TenantContext = Depends(tenant_context)):
+    stmt = select(PhotoEvidence).where(PhotoEvidence.organization_id == ctx.organization_id)
     if work_order_id:
         stmt = stmt.where(PhotoEvidence.work_order_id == work_order_id)
     if execution_record_id:

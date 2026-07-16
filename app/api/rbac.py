@@ -137,9 +137,21 @@ def tenant_context(
             is_demo=bool(user.is_demo),
         )
     # Legacy fallback: a pre-RBAC AppUser (e.g. the seeded AUTH_ADMIN) with a
-    # home org but no membership row keeps working with role-template
-    # permissions until formally added as a member.
-    if user.organization_id is not None:
+    # home org but NO membership row EVER keeps working with role-template
+    # permissions until formally added as a member. A user whose memberships
+    # were deactivated must NOT fall back — that would re-grant (and for
+    # workers, escalate) permissions after an admin revoked them.
+    from sqlalchemy import select as _select
+
+    has_any_membership = (
+        db.execute(
+            _select(OrganizationMember.id)
+            .where(OrganizationMember.app_user_id == user.id)
+            .limit(1)
+        ).scalar_one_or_none()
+        is not None
+    )
+    if not has_any_membership and user.organization_id is not None:
         role = rbac_service.fallback_role_for_user(user)
         return TenantContext(
             organization_id=user.organization_id,
