@@ -60,7 +60,22 @@ export default function WorkOrdersPage() {
     setBusyId(id);
     try {
       const r = await sendWorkOrder(id);
-      setMsg({ text: `Sent to ${r.recipient || "assignee"}${r.dev_link ? ` · ${r.dev_link}` : ""}`, ok: true });
+      const recips: { email: string; delivered: boolean }[] = r.recipients || [];
+      const delivered = recips.filter((x) => x.delivered).map((x) => x.email);
+      const failed = recips.filter((x) => !x.delivered).map((x) => x.email);
+      if (r.all_delivered) {
+        setMsg({ text: `Emailed the completion link to ${delivered.join(", ")}`, ok: true });
+        setLinkFor(null);
+      } else {
+        // Delivery failed for some/all recipients (commonly an unverified sender
+        // domain). Surface the truth and show the link so it can be shared manually.
+        if (r.link) setLinkFor({ id, link: r.link });
+        const okPart = delivered.length ? ` Delivered to ${delivered.join(", ")}.` : "";
+        setMsg({
+          text: `Email couldn't be delivered to ${failed.join(", ")}.${okPart} Copy the link below to share manually — for direct email, verify a sender domain in Resend.`,
+          ok: false,
+        });
+      }
       load();
     } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
   }
@@ -145,7 +160,9 @@ export default function WorkOrdersPage() {
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
                       {w.lot_id && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Lot {w.lot_id}</span>}
                       {w.due_date && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" />{String(w.due_date).slice(0, 10)}</span>}
-                      {w.assigned_to_email && <span className="inline-flex items-center gap-1"><User className="h-3.5 w-3.5" />{w.assigned_to_email}</span>}
+                      {(w.assignees?.length ? w.assignees : (w.assigned_to_email ? [{ email: w.assigned_to_email }] : [])).map((a: any, i: number) => (
+                        <span key={i} className="inline-flex items-center gap-1"><User className="h-3.5 w-3.5" />{a.full_name || a.email}</span>
+                      ))}
                     </div>
                   </div>
                   {w.id != null && OPEN.includes(w.status) && (
@@ -181,6 +198,32 @@ export default function WorkOrdersPage() {
   );
 }
 
+function AssigneeMultiSelect({ assignees, selected, onChange }: {
+  assignees: any[]; selected: number[]; onChange: (ids: number[]) => void;
+}) {
+  function toggle(id: number) {
+    onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+  }
+  if (assignees.length === 0) {
+    return (
+      <p className="rounded-xl bg-[#FBEFD9] p-3 text-xs text-warn">
+        No assignees yet — add field workers in Catalogs → Assignees, then pick them here.
+      </p>
+    );
+  }
+  return (
+    <div className="max-h-40 space-y-1 overflow-auto rounded-xl border border-line bg-white p-2">
+      {assignees.map((a) => (
+        <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-sand">
+          <input type="checkbox" checked={selected.includes(a.id)} onChange={() => toggle(a.id)} />
+          <span className="text-ink">{a.full_name}</span>
+          <span className="text-xs text-ink-muted">— {a.email}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function ShareableLink({ link }: { link: string }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
@@ -212,19 +255,19 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
   const [title, setTitle] = useState(wo.title || "");
   const [lot, setLot] = useState(wo.lot_id != null ? String(wo.lot_id) : "");
   const [due, setDue] = useState(wo.due_date ? String(wo.due_date).slice(0, 10) : "");
-  const [assigneeId, setAssigneeId] = useState(wo.assigned_to_id != null ? String(wo.assigned_to_id) : "");
+  const [assigneeIds, setAssigneeIds] = useState<number[]>(
+    (wo.assignees || []).map((a: any) => a.assignee_id).filter((x: any) => x != null),
+  );
   const [busy, setBusy] = useState(false);
 
   async function submit() {
     setBusy(true);
     try {
-      const asg = assignees.find((a) => String(a.id) === assigneeId);
       await updateWorkOrder(wo.id, {
         title,
         lot_id: lot ? Number(lot) : null,
         due_date: due ? `${due}T00:00:00` : null,
-        assigned_to_id: asg?.id ?? null,
-        assigned_to_email: asg?.email ?? null,
+        assignee_ids: assigneeIds,
       });
       onSaved();
     } catch (e: any) { onError(e.message); } finally { setBusy(false); }
@@ -244,11 +287,8 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
             <input className={input} value={lot} onChange={(e) => setLot(e.target.value)} type="number" /></div>
           <div><label className={label}>Due date</label>
             <input className={input} value={due} onChange={(e) => setDue(e.target.value)} type="date" /></div>
-          <div className="sm:col-span-2"><label className={label}>Assign to</label>
-            <select className={input} value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-              <option value="">(unassigned)</option>
-              {assignees.map((a) => <option key={a.id} value={a.id}>{a.full_name} — {a.email}</option>)}
-            </select></div>
+          <div className="sm:col-span-2"><label className={label}>Assign to {assigneeIds.length > 0 && `(${assigneeIds.length})`}</label>
+            <AssigneeMultiSelect assignees={assignees} selected={assigneeIds} onChange={setAssigneeIds} /></div>
         </div>
         <p className="mt-3 text-xs text-ink-muted">
           Checklist items and their locked carbon factors aren&apos;t editable — duplicate the order to change those.
@@ -271,7 +311,7 @@ function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated
   const [due, setDue] = useState("");
   const [activityId, setActivityId] = useState(activities[0]?.id ? String(activities[0].id) : "");
   const [productId, setProductId] = useState("");
-  const [assigneeId, setAssigneeId] = useState("");
+  const [assigneeIds, setAssigneeIds] = useState<number[]>([]);
   const [surface, setSurface] = useState("");
   const [surfaceUnit, setSurfaceUnit] = useState("ha");
   const [totalProduct, setTotalProduct] = useState("");
@@ -285,11 +325,10 @@ function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated
   async function submit() {
     setBusy(true);
     try {
-      const asg = assignees.find((a) => String(a.id) === assigneeId);
       const payload = {
         title, lot_id: lot ? Number(lot) : null,
         due_date: due ? `${due}T00:00:00` : null,
-        assigned_to_id: asg?.id ?? null, assigned_to_email: asg?.email ?? null,
+        assignee_ids: assigneeIds,
         items: [{
           activity_id: Number(activityId),
           product_id: productId ? Number(productId) : null,
@@ -331,11 +370,8 @@ function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated
               <option value="">(no product)</option>
               {products.map((p) => <option key={p.id} value={p.id}>{p.product_name}</option>)}
             </select></div>
-          <div><label className={label}>Assign to</label>
-            <select className={input} value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-              <option value="">(unassigned)</option>
-              {assignees.map((a) => <option key={a.id} value={a.id}>{a.full_name} — {a.email}</option>)}
-            </select></div>
+          <div className="sm:col-span-2"><label className={label}>Assign to {assigneeIds.length > 0 && `(${assigneeIds.length})`}</label>
+            <AssigneeMultiSelect assignees={assignees} selected={assigneeIds} onChange={setAssigneeIds} /></div>
           <div><label className={label}>Planned surface</label>
             <div className="flex gap-2">
               <input className={input} value={surface} onChange={(e) => setSurface(e.target.value)} type="number" step="any" />

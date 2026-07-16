@@ -169,6 +169,24 @@ class WorkOrder(Base, TimestampMixin):
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime)  # soft delete only
 
 
+class WorkOrderAssignee(Base, TimestampMixin):
+    """A recipient of a work order. A work order can have several.
+
+    ``assignee_id`` links to a catalog :class:`Assignee` when the recipient is a
+    known field worker; ``email`` is denormalised so the completion link can be
+    delivered (and so ad-hoc email-only recipients still work). The legacy
+    single ``WorkOrder.assigned_to_id`` / ``assigned_to_email`` columns are kept
+    in sync with the first assignee for backward compatibility.
+    """
+
+    __tablename__ = "work_order_assignees"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    work_order_id: Mapped[int] = mapped_column(ForeignKey("work_orders.id"), index=True)
+    assignee_id: Mapped[Optional[int]] = mapped_column(ForeignKey("assignees.id"), index=True)
+    email: Mapped[str] = mapped_column(String(255))
+
+
 class WorkOrderItem(Base, TimestampMixin):
     __tablename__ = "work_order_items"
 

@@ -152,3 +152,43 @@ def test_cannot_cancel_terminal_work_order(db):
     result = work_order_service.cancel_work_order(db, wo.id)
     assert result == {"error": "not_cancellable", "status": "completed"}
     assert db.get(WorkOrder, wo.id).status == "completed"
+
+
+def _assignee(db, name, email):
+    a = catalog_service.create_assignee(db, {"full_name": name, "email": email})
+    db.flush()
+    return a
+
+
+def test_work_order_multiple_assignees_and_send(db):
+    a = _activity(db)
+    w1 = _assignee(db, "Worker One", "one@ranch.mx")
+    w2 = _assignee(db, "Worker Two", "two@ranch.mx")
+    wo = work_order_service.create_work_order(
+        db, {"title": "Team job", "assignee_ids": [w1.id, w2.id]},
+        [{"activity_id": a.id}],
+    )
+    db.commit()
+    recips = work_order_service.get_assignees(db, wo.id)
+    assert {r["email"] for r in recips} == {"one@ranch.mx", "two@ranch.mx"}
+    # Legacy single column mirrors the first assignee for backward compatibility.
+    assert wo.assigned_to_email == "one@ranch.mx"
+    # Send emails every recipient and reports per-recipient delivery.
+    result = work_order_service.send_work_order(db, wo.id)
+    db.commit()
+    assert {r["email"] for r in result["recipients"]} == {"one@ranch.mx", "two@ranch.mx"}
+    assert "link" in result and result["all_delivered"] is True
+
+
+def test_update_work_order_replaces_assignees(db):
+    a = _activity(db)
+    w1 = _assignee(db, "One", "one@ranch.mx")
+    w2 = _assignee(db, "Two", "two@ranch.mx")
+    wo = work_order_service.create_work_order(
+        db, {"title": "Reassign", "assignee_ids": [w1.id]}, [{"activity_id": a.id}])
+    db.commit()
+    work_order_service.update_work_order(db, wo.id, {"assignee_ids": [w2.id]})
+    db.commit()
+    recips = work_order_service.get_assignees(db, wo.id)
+    assert [r["email"] for r in recips] == ["two@ranch.mx"]
+    assert db.get(WorkOrder, wo.id).assigned_to_email == "two@ranch.mx"

@@ -273,6 +273,9 @@ class WorkOrderCreate(BaseModel):
     due_date: Optional[datetime] = None
     assigned_to_id: Optional[int] = None
     assigned_to_email: Optional[str] = None
+    # Multiple recipients. When provided, this is the source of truth; the legacy
+    # single assigned_to_* fields are set to the first assignee for compatibility.
+    assignee_ids: Optional[list[int]] = None
     created_by: Optional[str] = None
     required_photo_evidence_count: int = 1
     geolocation_required: bool = True
@@ -289,7 +292,16 @@ class WorkOrderUpdate(BaseModel):
     due_date: Optional[datetime] = None
     assigned_to_id: Optional[int] = None
     assigned_to_email: Optional[str] = None
+    assignee_ids: Optional[list[int]] = None
     status: Optional[str] = None
+
+
+class WorkOrderAssigneeRead(BaseModel):
+    assignee_id: Optional[int] = None
+    full_name: Optional[str] = None
+    email: str
+
+    model_config = {"from_attributes": True}
 
 
 class WorkOrderRead(BaseModel):
@@ -319,6 +331,9 @@ class WorkOrderRead(BaseModel):
     weather_capture_required: bool
     review_required: bool
     created_at: Optional[datetime] = None
+    # All recipients. Populated by the service; the legacy assigned_to_* fields
+    # above mirror the first entry for backward compatibility.
+    assignees: list[WorkOrderAssigneeRead] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

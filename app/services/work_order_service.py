@@ -24,6 +24,7 @@ from app.models.operations import (
     Product,
     TimelineEvent,
     WorkOrder,
+    WorkOrderAssignee,
     WorkOrderItem,
 )
 from app.services import audit_service, carbon_service
@@ -69,9 +70,79 @@ def _snapshot_item_carbon(db: Session, item_data: dict) -> dict:
     }
 
 
+def _resolve_recipients(db: Session, assignee_ids: list[int]) -> list[tuple[Optional[int], str, Optional[str]]]:
+    """Map assignee ids to (assignee_id, email, full_name), skipping unknown/empty."""
+    out: list[tuple[Optional[int], str, Optional[str]]] = []
+    seen: set[str] = set()
+    for aid in assignee_ids:
+        a = db.get(Assignee, aid)
+        if not a or not a.email or a.email in seen:
+            continue
+        seen.add(a.email)
+        out.append((a.id, a.email, a.full_name))
+    return out
+
+
+def sync_assignees(db: Session, wo: WorkOrder, assignee_ids: Optional[list[int]]) -> None:
+    """Replace a work order's recipient set from a list of assignee ids.
+
+    Also mirrors the first recipient onto the legacy ``assigned_to_id`` /
+    ``assigned_to_email`` columns so existing send/completion logic keeps working.
+    Passing None leaves recipients untouched; passing [] clears them.
+    """
+    if assignee_ids is None:
+        return
+    # Drop existing rows, then re-add (small sets; simplest correct approach).
+    for existing in db.execute(
+        select(WorkOrderAssignee).where(WorkOrderAssignee.work_order_id == wo.id)
+    ).scalars().all():
+        db.delete(existing)
+    db.flush()
+    recipients = _resolve_recipients(db, assignee_ids)
+    for aid, email, _name in recipients:
+        db.add(WorkOrderAssignee(work_order_id=wo.id, assignee_id=aid, email=email))
+    # Mirror the primary (first) recipient onto the legacy single columns.
+    if recipients:
+        wo.assigned_to_id = recipients[0][0]
+        wo.assigned_to_email = recipients[0][1]
+    else:
+        wo.assigned_to_id = None
+        wo.assigned_to_email = None
+    db.flush()
+
+
+def get_assignees(db: Session, work_order_id: int) -> list[dict]:
+    """Return all recipients of a work order as {assignee_id, email, full_name}.
+
+    Falls back to the legacy single column for orders created before multi-assignee
+    support so older rows still render a recipient.
+    """
+    rows = db.execute(
+        select(WorkOrderAssignee).where(WorkOrderAssignee.work_order_id == work_order_id)
+    ).scalars().all()
+    if rows:
+        result = []
+        for r in rows:
+            name = None
+            if r.assignee_id:
+                a = db.get(Assignee, r.assignee_id)
+                name = a.full_name if a else None
+            result.append({"assignee_id": r.assignee_id, "email": r.email, "full_name": name})
+        return result
+    wo = db.get(WorkOrder, work_order_id)
+    if wo and wo.assigned_to_email:
+        name = None
+        if wo.assigned_to_id:
+            a = db.get(Assignee, wo.assigned_to_id)
+            name = a.full_name if a else None
+        return [{"assignee_id": wo.assigned_to_id, "email": wo.assigned_to_email, "full_name": name}]
+    return []
+
+
 def create_work_order(
     db: Session, data: dict, items: list[dict], actor: Optional[str] = None
 ) -> WorkOrder:
+    assignee_ids = data.pop("assignee_ids", None)
     wo = WorkOrder(
         work_order_code=generate_work_order_code(db),
         status="draft",
@@ -80,6 +151,7 @@ def create_work_order(
     )
     db.add(wo)
     db.flush()
+    sync_assignees(db, wo, assignee_ids)
 
     for item_data in items:
         carbon = _snapshot_item_carbon(db, item_data)
@@ -107,11 +179,14 @@ def duplicate_work_order(db: Session, source_id: int, actor: Optional[str] = Non
     src = db.get(WorkOrder, source_id)
     if not src:
         return None
+    # Carry over all recipients (association rows), not just the legacy primary.
+    src_assignee_ids = [a["assignee_id"] for a in get_assignees(db, source_id) if a["assignee_id"]]
     data = {
         "title": f"{src.title} (copy)", "description": src.description,
         "field_id": src.field_id, "lot_id": src.lot_id, "zone_id": src.zone_id,
         "agave_passport_id": src.agave_passport_id, "season_id": src.season_id,
         "assigned_to_id": src.assigned_to_id, "assigned_to_email": src.assigned_to_email,
+        "assignee_ids": src_assignee_ids or None,
         "required_photo_evidence_count": src.required_photo_evidence_count,
         "geolocation_required": src.geolocation_required,
         "manual_note_required": src.manual_note_required,
@@ -156,10 +231,14 @@ def update_work_order(db: Session, work_order_id: int, data: dict, actor: Option
     wo = db.get(WorkOrder, work_order_id)
     if not wo:
         return None
+    assignee_ids = data.pop("assignee_ids", None)
     old = {k: getattr(wo, k) for k in data if hasattr(wo, k)}
     for k, v in data.items():
         if v is not None and hasattr(wo, k):
             setattr(wo, k, v)
+    # sync_assignees also mirrors the primary onto assigned_to_* — do it after the
+    # direct field copy so an explicit assignee list wins over a stale single value.
+    sync_assignees(db, wo, assignee_ids)
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="update",
                       old_values=old, new_values=data, changed_by=actor)
@@ -272,16 +351,18 @@ def notify_correction(
 
 
 def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None) -> Optional[dict]:
-    """Generate token, email the assignee, mark sent. Returns a result dict or None."""
+    """Mint one shared completion link and email it to every recipient.
+
+    Marks the order ``sent``. The result reports per-recipient delivery so the
+    caller can surface partial/failed delivery (e.g. an unverified email domain)
+    and always includes the link so the admin can share it manually as a fallback.
+    """
     wo = db.get(WorkOrder, work_order_id)
     if not wo:
         return None
 
-    recipient = wo.assigned_to_email
-    if not recipient and wo.assigned_to_id:
-        assignee = db.get(Assignee, wo.assigned_to_id)
-        recipient = assignee.email if assignee else None
-    if not recipient:
+    recipients = [r["email"] for r in get_assignees(db, wo.id)]
+    if not recipients:
         return {"error": "no_recipient"}
 
     minted = _mint_link(wo)
@@ -297,23 +378,33 @@ def send_work_order(db: Session, work_order_id: int, actor: Optional[str] = None
         f"Due date: {wo.due_date or 'n/a'}\n\n"
         f"Open checklist:\n{link}\n"
     )
-    delivered, provider = email_client.send_email(recipient, subject, body)
+
+    results: list[dict] = []
+    provider = None
+    for recipient in recipients:
+        delivered, provider = email_client.send_email(recipient, subject, body)
+        results.append({"email": recipient, "delivered": bool(delivered)})
 
     wo.sent_at = datetime.utcnow()
     wo.status = "sent"
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="send_email",
-                      new_values={"recipient": recipient, "provider": provider,
-                                  "delivered": delivered}, changed_by=actor)
-    _timeline(db, wo, "work_order_sent", f"Work order {wo.work_order_code} sent to {recipient}", actor)
+                      new_values={"recipients": results, "provider": provider}, changed_by=actor)
+    delivered_to = [r["email"] for r in results if r["delivered"]]
+    _timeline(db, wo, "work_order_sent",
+              f"Work order {wo.work_order_code} sent to {', '.join(recipients)}"
+              + ("" if len(delivered_to) == len(recipients)
+                 else f" (delivered to {len(delivered_to)}/{len(recipients)})"), actor)
     db.flush()
     return {
         "work_order_id": wo.id,
-        "recipient": recipient,
+        "recipients": results,
+        "recipient": recipients[0],  # legacy single field (first recipient)
         "provider": provider,
-        "delivered": delivered,
-        "link": link,            # returned for dev/console; not stored in plaintext
-        "token": raw_token,      # caller decides exposure; only the hash is persisted
+        "delivered": bool(delivered_to),          # true if at least one delivered
+        "all_delivered": len(delivered_to) == len(recipients),
+        "link": link,            # always returned so the admin can share manually
+        "token": raw_token,      # only the hash is persisted
         "expires_at": wo.secure_link_expires_at,
     }
 
