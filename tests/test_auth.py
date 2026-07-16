@@ -12,10 +12,9 @@ from app.services import auth_service
 
 @pytest.fixture(autouse=True)
 def _clear_login_throttle():
-    # The throttle is process-global in-memory state; isolate it per test.
-    auth_service._login_failures.clear()
+    # The login throttle is now DB-backed (rate_limit_events); the autouse
+    # schema fixture recreates tables per test, so no manual clearing is needed.
     yield
-    auth_service._login_failures.clear()
 
 
 def _client():
@@ -171,7 +170,7 @@ def test_login_throttled_after_repeated_failures(db):
     _make_admin(db)
     c = _client()
     bad = {"username": "boss", "password": "wrong"}
-    for _ in range(auth_service._LOGIN_MAX_FAILURES):
+    for _ in range(settings.login_max_failures):
         assert c.post("/api/auth/login", json=bad).status_code == 401
     # next attempt is locked out, even with the CORRECT password
     locked = c.post("/api/auth/login", json={"username": "boss", "password": "s3cret-pw"})
@@ -182,7 +181,7 @@ def test_login_throttled_after_repeated_failures(db):
 def test_successful_login_clears_throttle(db):
     _make_admin(db)
     c = _client()
-    for _ in range(auth_service._LOGIN_MAX_FAILURES - 1):
+    for _ in range(settings.login_max_failures - 1):
         c.post("/api/auth/login", json={"username": "boss", "password": "wrong"})
     # a correct login under the limit succeeds and resets the counter
     assert c.post("/api/auth/login", json={"username": "boss", "password": "s3cret-pw"}).status_code == 200

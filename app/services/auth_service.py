@@ -20,8 +20,6 @@ import hmac
 import json
 import logging
 import secrets
-import threading
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -332,40 +330,35 @@ def seed_users(db: Session) -> None:
 # --------------------------------------------------------------------------- #
 # Login throttling (brute-force / credential-stuffing mitigation)
 # --------------------------------------------------------------------------- #
-# In-process sliding window: after MAX failures for a key (ip+username) within
-# WINDOW seconds, further attempts are locked out for the rest of the window.
-# Best-effort on serverless (state is per-instance, reset on cold start); it
-# raises the cost of online guessing without an external store. A successful
-# login clears the counter for that key.
-_LOGIN_MAX_FAILURES = 5
-_LOGIN_WINDOW_SECONDS = 300
-_login_failures: dict[str, list[float]] = {}
-_login_lock = threading.Lock()
+# DB-backed sliding window (Phase 2): after LOGIN_MAX_FAILURES failures for a
+# key (ip+username) within LOGIN_WINDOW_SECONDS, further attempts are locked out
+# until the window rolls off. State lives in the rate_limit_events table, so the
+# lockout holds across every serverless instance sharing the DB. A successful
+# login clears the counter. Delegates to rate_limit_service so there is one
+# sliding-window implementation.
+def _login_bucket(key: str) -> str:
+    return f"login_fail:{key}"
 
 
-def _prune(stamps: list[float], now: float) -> list[float]:
-    return [t for t in stamps if now - t < _LOGIN_WINDOW_SECONDS]
-
-
-def login_retry_after(key: str) -> int:
+def login_retry_after(db: Session, key: str) -> int:
     """Seconds the caller must wait before retrying, or 0 if not locked out."""
-    now = time.monotonic()
-    with _login_lock:
-        stamps = _prune(_login_failures.get(key, []), now)
-        _login_failures[key] = stamps
-        if len(stamps) >= _LOGIN_MAX_FAILURES:
-            return max(1, int(_LOGIN_WINDOW_SECONDS - (now - stamps[0])))
-    return 0
+    from app.services import rate_limit_service
+
+    return rate_limit_service.retry_after_if_locked(
+        db,
+        _login_bucket(key),
+        limit=settings.login_max_failures,
+        window_seconds=settings.login_window_seconds,
+    )
 
 
-def register_login_failure(key: str) -> None:
-    now = time.monotonic()
-    with _login_lock:
-        stamps = _prune(_login_failures.get(key, []), now)
-        stamps.append(now)
-        _login_failures[key] = stamps
+def register_login_failure(db: Session, key: str) -> None:
+    from app.services import rate_limit_service
+
+    rate_limit_service.record_hit(db, _login_bucket(key))
 
 
-def reset_login_failures(key: str) -> None:
-    with _login_lock:
-        _login_failures.pop(key, None)
+def reset_login_failures(db: Session, key: str) -> None:
+    from app.services import rate_limit_service
+
+    rate_limit_service.clear(db, _login_bucket(key))

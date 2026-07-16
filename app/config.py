@@ -125,6 +125,23 @@ class Settings(BaseSettings):
     # --- Escalation ---
     escalation_cooldown_hours: int = 24
 
+    # --- Rate limiting (DB-backed; serverless-safe) ---
+    # Login lockout: after N failed attempts per (ip, username) within the
+    # window, further attempts are refused until the window rolls off.
+    login_max_failures: int = 5
+    login_window_seconds: int = 300
+    # Generic per-endpoint limits (hits per window per key). Public endpoints:
+    # completion-page resolution, photo upload, invite validate/accept,
+    # password-reset request/confirm, tenant self-registration.
+    rate_limit_window_seconds: int = 60
+    completion_rate_limit: int = 60      # per token+ip: page/data/submit
+    photo_upload_rate_limit: int = 60    # per token+ip
+    invite_rate_limit: int = 20          # per ip: validate/accept
+    password_reset_rate_limit: int = 10  # per ip
+    register_rate_limit: int = 10        # per ip: tenant self-signup
+    # Upload hardening.
+    max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
+
     @property
     def whatsapp_recipients(self) -> List[str]:
         raw = self.whatsapp_default_escalation_recipients or ""
@@ -187,6 +204,17 @@ def config_problems(s: "Settings") -> tuple[list[str], list[str]]:
         warnings.append("EMAIL_PROVIDER=resend but RESEND_API_KEY is blank; emails fall back to console.")
     if s.storage_provider.lower() == "s3" and not s.storage_bucket:
         warnings.append("STORAGE_PROVIDER=s3 but STORAGE_BUCKET is blank; storage falls back to local.")
+    if s.is_production and s.storage_provider.lower() != "s3":
+        critical.append(
+            "STORAGE_PROVIDER is not 's3' in production — the serverless filesystem "
+            "is ephemeral/read-only, so photo evidence would be lost. Configure S3 "
+            "(Supabase Storage) with STORAGE_BUCKET and S3 credentials."
+        )
+    if s.is_production and s.storage_provider.lower() == "s3" and not s.storage_bucket:
+        critical.append(
+            "STORAGE_PROVIDER=s3 in production but STORAGE_BUCKET is blank — uploads "
+            "would fall back to the ephemeral local disk. Set STORAGE_BUCKET."
+        )
     if s.is_production and s.cors_origins == ["*"]:
         warnings.append(
             "CORS_ALLOW_ORIGINS is '*' in production — set explicit origins "

@@ -18,12 +18,49 @@ from app.integrations.storage_client import get_storage_client
 logger = logging.getLogger("agave.image")
 
 THUMBNAIL_SIZE = (480, 480)
+# Full-size cap for re-encoded uploads (keeps stored evidence reasonable).
+MAX_IMAGE_SIZE = (2560, 2560)
+# Content types accepted from worker uploads. Limited to formats Pillow can
+# decode without extra plugins — HEIC/HEIF are excluded (they would pass the
+# allowlist then fail sanitize_image). Modern phone browsers upload JPEG anyway.
+ALLOWED_UPLOAD_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
 
 
 @dataclass
 class StoredImage:
     image_url: str
     thumbnail_url: str
+
+
+class InvalidImageError(ValueError):
+    """Raised when uploaded bytes are not a decodable image."""
+
+
+def sanitize_image(data: bytes) -> bytes:
+    """Decode → strip metadata → re-encode as JPEG (Phase 2 upload hardening).
+
+    Defends against polyglot/malicious files and strips EXIF (incl. GPS) that a
+    worker's camera embeds — location is captured explicitly via the form, not
+    smuggled in metadata. Pillow is required; if it is missing this FAILS CLOSED
+    (rejects the upload) rather than storing un-sanitized bytes — this is a
+    security boundary, not a best-effort thumbnail."""
+    try:
+        from PIL import Image
+    except ImportError:  # pragma: no cover - Pillow is a declared dependency
+        raise InvalidImageError("image processing unavailable")
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.verify()  # detect truncated/malformed data before decoding
+        img = Image.open(io.BytesIO(data))  # reopen: verify() consumes the file
+        img = img.convert("RGB")
+        img.thumbnail(MAX_IMAGE_SIZE)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)  # no exif= → metadata dropped
+        return buf.getvalue()
+    except InvalidImageError:
+        raise
+    except Exception as exc:
+        raise InvalidImageError(str(exc)) from exc
 
 
 def _make_thumbnail(data: bytes) -> Optional[bytes]:

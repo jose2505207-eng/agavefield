@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import tiny_jpeg_bytes as _img
+
 from app.db import SessionLocal
 from app.models.operations import ExecutionRecord, PhotoEvidence, WorkOrder
 from app.services import image_service, weather_service
@@ -70,7 +72,7 @@ def test_full_submission_creates_execution_with_carbon_and_weather(db, auth_head
     up = c.post("/api/photos/upload",
                 data={"token": token, "work_order_item_id": str(item_id),
                       "gps_latitude": "20.88", "gps_longitude": "-103.83"},
-                files={"file": ("p.jpg", b"fakebytes", "image/jpeg")})
+                files={"file": ("p.jpg", _img(), "image/jpeg")})
     assert up.status_code == 201
     photo_id = up.json()["id"]
 

@@ -13,6 +13,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import tiny_jpeg_bytes as _img
+
 from app.models.operations import (
     ExecutionRecord,
     PhotoEvidence,
@@ -172,7 +174,7 @@ def test_token_worker_flow_inherits_parent_org(db, org_a, org_b):
     up = c.post("/api/photos/upload",
                 data={"token": token, "work_order_item_id": str(item_id),
                       "gps_latitude": "20.88", "gps_longitude": "-103.83"},
-                files={"file": ("p.jpg", b"fakebytes", "image/jpeg")})
+                files={"file": ("p.jpg", _img(), "image/jpeg")})
     assert up.status_code == 201, up.text
     photo_id = up.json()["id"]
 

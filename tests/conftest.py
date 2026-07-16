@@ -101,6 +101,18 @@ def client():
     return TestClient(app)
 
 
+def tiny_jpeg_bytes() -> bytes:
+    """A real, decodable 4x4 JPEG for upload tests (the photo endpoint now
+    re-encodes and rejects non-image bytes as part of Phase 2 hardening)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (120, 180, 90)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
 @pytest.fixture
 def machine_key(monkeypatch):
     """Enable the machine-to-machine key for a test and return it."""

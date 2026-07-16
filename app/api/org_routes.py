@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from app.api.rbac import (
     require_ctx_permission,
     require_permission,
 )
+from app.api.rate_limit import enforce as rate_enforce
 from app.config import settings
 from app.db import get_db
 from app.models.operations import (
@@ -298,14 +299,26 @@ def revoke_invitation(
 
 
 @router.get("/invitations/validate/{token}", response_model=InvitationValidateOut)
-def validate_invitation(token: str, db: Session = Depends(get_db)):
+def validate_invitation(token: str, request: Request, db: Session = Depends(get_db)):
     """Public: inspect an invite token before accepting (no auth required)."""
+    rate_enforce(
+        db, request, scope="invite",
+        limit=settings.invite_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     return rbac_service.validate_invitation(db, token)
 
 
 @router.post("/invitations/accept")
-def accept_invitation(payload: InvitationAccept, db: Session = Depends(get_db)):
+def accept_invitation(
+    payload: InvitationAccept, request: Request, db: Session = Depends(get_db)
+):
     """Public: accept an invite, creating/linking an AppUser + membership."""
+    rate_enforce(
+        db, request, scope="invite",
+        limit=settings.invite_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     result = rbac_service.accept_invitation(
         db,
         raw_token=payload.token,

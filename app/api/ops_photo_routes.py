@@ -6,11 +6,13 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.rate_limit import enforce as rate_enforce
 from app.api.rbac import require_tenant, tenant_context
+from app.config import settings
 from app.db import get_db
 from app.models.operations import PhotoEvidence, WorkOrderItem
 from app.services import image_service, work_order_service
@@ -22,6 +24,7 @@ router = APIRouter(prefix="/api/photos", tags=["photos"])
 
 @router.post("/upload", status_code=201)
 async def upload_photo(
+    request: Request,
     token: str = Form(...),
     file: UploadFile = File(...),
     work_order_item_id: Optional[int] = Form(None),
@@ -34,15 +37,37 @@ async def upload_photo(
     db: Session = Depends(get_db),
 ):
     """Worker uploads a photo from the mobile page using their work-order token."""
+    # Keyed by IP only (not the token) so per-IP upload floods are capped
+    # regardless of which token(s) the abuser presents.
+    rate_enforce(
+        db, request, scope="photo_upload",
+        limit=settings.photo_upload_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     wo = work_order_service.find_by_token(db, token)
     if not wo:
         raise HTTPException(403, "Invalid or expired link")
 
+    # Upload hardening (Phase 2): content-type allowlist, size cap, and a
+    # decode → strip-metadata → re-encode pass so stored evidence can never be
+    # a polyglot/malicious file and never carries EXIF GPS.
+    if (file.content_type or "").lower() not in image_service.ALLOWED_UPLOAD_TYPES:
+        raise HTTPException(415, "Unsupported image type")
+    # Fast reject via Content-Length before buffering the body (cheap DoS guard;
+    # the post-read length check below is the authoritative one).
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > settings.max_upload_bytes:
+        raise HTTPException(413, "Image too large")
     data = await file.read()
     if not data:
         raise HTTPException(400, "Empty file")
-    ext = "png" if (file.content_type or "").endswith("png") else "jpg"
-    stored = image_service.store_image_bytes(data, ext=ext)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "Image too large")
+    try:
+        data = image_service.sanitize_image(data)
+    except image_service.InvalidImageError:
+        raise HTTPException(400, "File is not a valid image")
+    stored = image_service.store_image_bytes(data, ext="jpg")
 
     if not gps_latitude:
         gps_source = "unavailable"

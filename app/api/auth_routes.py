@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.rate_limit import enforce as rate_enforce
 from app.config import settings
 from app.db import get_db
 from app.integrations import email_client
@@ -63,10 +64,11 @@ def _bearer(authorization: Optional[str]) -> Optional[str]:
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    # Shared trusted-IP resolver (prefers un-spoofable platform headers, then
+    # the rightmost proxy hop) — never the client-supplied leftmost XFF value.
+    from app.api.rate_limit import client_ip
+
+    return client_ip(request)
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -76,7 +78,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     ua = request.headers.get("user-agent")
     throttle_key = f"{ip}:{username.lower()}"
 
-    retry_after = auth_service.login_retry_after(throttle_key)
+    retry_after = auth_service.login_retry_after(db, throttle_key)
     if retry_after:
         raise HTTPException(
             429,
@@ -86,7 +88,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
     user = auth_service.authenticate(db, username, payload.password)
     if not user:
-        auth_service.register_login_failure(throttle_key)
+        auth_service.register_login_failure(db, throttle_key)
         # Audit the failed attempt for accountability (no entity id — the
         # username may not even exist).
         audit_service.log(
@@ -97,7 +99,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         db.commit()
         raise HTTPException(401, "Invalid username or password")
 
-    auth_service.reset_login_failures(throttle_key)
+    auth_service.reset_login_failures(db, throttle_key)
     token, _session = auth_service.create_session(db, user)
     audit_service.log(
         db, entity_type="app_user", entity_id=user.id, action="login",
@@ -161,6 +163,11 @@ def password_reset_request(
     """ALWAYS returns 200 ``{"ok": true}`` — the response never reveals whether
     the username exists. When it does (and email is configured for the account)
     a reset link is emailed; only a hash of the token is stored."""
+    rate_enforce(
+        db, request, scope="password_reset",
+        limit=settings.password_reset_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     username = (payload.username or "").strip()
     ip = _client_ip(request)
     user = auth_service.get_user(db, username)
@@ -194,6 +201,11 @@ def password_reset_confirm(
 ):
     """Validate the reset token + expiry, set the new password, invalidate the
     token, and revoke existing sessions. Returns ``{"ok": bool, "reason"?}``."""
+    rate_enforce(
+        db, request, scope="password_reset",
+        limit=settings.password_reset_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     result = auth_service.reset_password(db, payload.token, payload.new_password)
     if result.get("ok"):
         user = auth_service.get_user(db, result.get("username", ""))
@@ -217,6 +229,11 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     """Onboard a NEW tenant: a fresh organization, a first admin AppUser, and an
     admin membership. Joining an existing org stays invite-gated. On success the
     new admin is issued a session so they are logged straight in."""
+    rate_enforce(
+        db, request, scope="register",
+        limit=settings.register_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
     result = rbac_service.register_new_tenant(
         db,
         organization_name=payload.organization_name,

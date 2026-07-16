@@ -20,6 +20,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -530,3 +531,26 @@ class AppSession(Base, TimestampMixin):
     username: Mapped[str] = mapped_column(String(64), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+
+class RateLimitEvent(Base):
+    """One recorded hit against a rate-limit bucket (Phase 2).
+
+    DB-backed so throttling/lockout works across serverless instances (Vercel),
+    replacing the old in-process sliding window. A ``bucket`` is an opaque key
+    such as ``"login_fail:1.2.3.4:alice"`` or ``"photo_upload:<token-hash>"``;
+    rows are counted within a time window and pruned opportunistically. NOT
+    tenant-scoped: buckets are keyed by IP / token, before any tenant is known.
+    """
+
+    __tablename__ = "rate_limit_events"
+    # Composite index matches the hot query (WHERE bucket = ? AND created_at >= ?).
+    __table_args__ = (
+        Index("ix_rate_limit_events_bucket_created_at", "bucket", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    bucket: Mapped[str] = mapped_column(String(200), index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), index=True
+    )

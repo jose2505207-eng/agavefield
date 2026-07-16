@@ -14,9 +14,8 @@ from app.services import auth_service, rbac_service
 
 @pytest.fixture(autouse=True)
 def _clear_login_throttle():
-    auth_service._login_failures.clear()
+    # Login throttle is now DB-backed; per-test schema recreation isolates it.
     yield
-    auth_service._login_failures.clear()
 
 
 def _client():

@@ -11,10 +11,12 @@ import html
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
+from app.api.rate_limit import enforce as rate_enforce
+from app.config import settings
 from app.db import get_db
 from app.models.operations import Activity, Product
 from app.models.ops_schemas import SubmitPayload
@@ -22,6 +24,20 @@ from app.services import execution_service, work_order_service
 
 logger = logging.getLogger("agave.api.completion")
 router = APIRouter(tags=["completion"])
+
+
+def _throttle_completion(db: Session, request: Request) -> None:
+    """Per-IP limit across the completion page/data/submit endpoints.
+
+    Keyed by IP only (NOT the token): a token-guessing attacker uses a fresh
+    token each attempt, so keying by token would put every guess in its own
+    bucket and never cap the guessing. Per-IP caps the abuser regardless of
+    which tokens they try."""
+    rate_enforce(
+        db, request, scope="completion",
+        limit=settings.completion_rate_limit,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
 
 
 def _items_data(db: Session, wo) -> list[dict]:
@@ -47,7 +63,8 @@ def _items_data(db: Session, wo) -> list[dict]:
 
 
 @router.get("/work-orders/complete/{token}", response_class=HTMLResponse)
-def completion_page(token: str, db: Session = Depends(get_db)):
+def completion_page(token: str, request: Request, db: Session = Depends(get_db)):
+    _throttle_completion(db, request)
     wo = work_order_service.find_by_token(db, token)
     if not wo:
         return HTMLResponse(_ERROR_PAGE, status_code=404)
@@ -67,8 +84,9 @@ def completion_page(token: str, db: Session = Depends(get_db)):
 
 
 @router.get("/api/work-orders/complete/{token}/data")
-def completion_data(token: str, db: Session = Depends(get_db)):
+def completion_data(token: str, request: Request, db: Session = Depends(get_db)):
     """Token-validated JSON for the Next.js worker page (public, no admin auth)."""
+    _throttle_completion(db, request)
     wo = work_order_service.find_by_token(db, token)
     if not wo:
         raise HTTPException(404, "Invalid or expired link")
@@ -85,7 +103,10 @@ def completion_data(token: str, db: Session = Depends(get_db)):
 
 
 @router.post("/api/work-orders/complete/{token}/submit")
-def submit_completion(token: str, payload: SubmitPayload, db: Session = Depends(get_db)):
+def submit_completion(
+    token: str, payload: SubmitPayload, request: Request, db: Session = Depends(get_db)
+):
+    _throttle_completion(db, request)
     wo = work_order_service.find_by_token(db, token)
     if not wo:
         raise HTTPException(403, "Invalid or expired link")
