@@ -5,6 +5,86 @@ One dated entry per phase of `PRODUCTION_MES_PLAN.md`. Gate = `pytest -q` green,
 
 ---
 
+## Phase 2 — Serverless-safe state & abuse protection — 2026-07-16
+
+**Commit:** `c843f9f`. Branch `production-mes`. Migration head `f1c8b2d3e4a5`.
+
+### What changed
+
+**DB-backed rate limiting (serverless-safe).** New `rate_limit_events` table +
+`app/services/rate_limit_service.py` (sliding window: count hits in a rolling
+window, opportunistic pruning) + `app/api/rate_limit.enforce()` helper. The
+Phase 1 follow-up — the login throttle used an in-process `threading` dict that
+resets per Vercel instance — is resolved: `auth_service.login_retry_after/
+register_login_failure/reset_login_failures` now take a `db` session and share
+the same table, so a lockout holds across every instance.
+
+**Public endpoints protected:** login, completion page/data/submit, photo
+upload, invite validate/accept, password-reset request/confirm, and tenant
+register — all with env-configurable limits (`.env.example` updated).
+
+**Upload hardening** (`ops_photo_routes` + `image_service.sanitize_image`):
+content-type allowlist (only Pillow-decodable types), a Content-Length
+pre-check plus a post-read `max_upload_bytes` cap, and a decode → `verify()` →
+re-encode-to-JPEG → drop-EXIF pass so stored evidence can't be a polyglot and
+never carries camera GPS. Fails CLOSED if Pillow is unavailable.
+
+**Config.** `config_problems()` now makes production refuse to boot on
+non-`s3` storage (the serverless FS is ephemeral) or `s3` with a blank bucket.
+The single-instance audit found no other module-level mutable state or unsafe
+background tasks (Telegram tasks already open their own session; `lru_cache` is
+only on immutable settings).
+
+### Adversarial verification (agent) → found & fixed, re-verified
+
+- **CRITICAL — rate-limit hits rolled back.** `enforce()` recorded the hit
+  inside the request transaction and relied on the handler to commit; GET
+  endpoints (completion page/data, invite validate) and every failure path
+  never commit, so `get_db`'s close rolled the hit back and the limit was inert
+  on its most important surfaces. Fixed: `enforce()` commits its own hit (it is
+  always the first DB op in the handler). Proven by a new test that hammers the
+  completion GET endpoint to a 429 and asserts the rows persisted.
+- **MODERATE — X-Forwarded-For spoofing.** IP was taken from the client-supplied
+  leftmost XFF value; rotating it minted a fresh bucket per request. Fixed:
+  prefer un-spoofable platform headers (`x-vercel-forwarded-for`/`x-real-ip`),
+  else the rightmost (trusted-edge) hop.
+- **MODERATE — token in the bucket key.** Completion/photo limits keyed by the
+  attacker-chosen token never capped per-IP guessing. Fixed: keyed by IP only.
+- Content-Length pre-check added; HEIC/HEIF removed from the allowlist (Pillow
+  can't decode them without a plugin — they'd 415 the honest iPhone user after
+  passing the allowlist).
+
+### Gate results (all green)
+
+`pytest -q`: **228 passed** (+12 over Phase 1: `tests/test_rate_limiting.py` —
+limiter primitives, multi-instance login lockout across two TestClient app
+instances on one DB, GET-endpoint durability, XFF-spoof resistance, upload
+hardening 415/413/400/201, prod-storage refusal).
+
+Alembic (scratch SQLite): `... -> f1c8b2d3e4a5, add rate_limit_events` then
+`alembic check -> No new upgrade operations detected.`
+
+`web/` untouched this phase (backend-only), so its build is unchanged from Phase 1.
+
+### Accept criteria
+
+- Multi-instance throttle/limits hold: **yes** —
+  `test_login_lockout_holds_across_two_app_instances` and
+  `test_register_endpoint_rate_limited_across_instances` prove a limit set on one
+  app instance blocks another sharing the DB.
+- Misconfigured prod (local storage) refuses to start: **yes** —
+  `test_prod_refuses_local_storage` (`validate_runtime` raises `RuntimeError`).
+
+### Follow-ups (not blockers)
+
+- `x-vercel-forwarded-for`/`x-real-ip` trust assumes the Vercel edge; if the
+  proxy topology changes, revisit `client_ip`.
+- Phase 3 (observability) should surface rate-limit 429s and add a small prune
+  job / TTL for `rate_limit_events` if row volume grows (pruning is currently
+  opportunistic per-bucket).
+
+---
+
 ## Phase 1 — Tenancy enforcement & auth consolidation — 2026-07-16
 
 **Commits:** `da4047d` (scaffolding), `8c622df` (fan-out + fixes). Branch `production-mes`.
