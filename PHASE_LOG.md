@@ -5,6 +5,119 @@ One dated entry per phase of `PRODUCTION_MES_PLAN.md`. Gate = `pytest -q` green,
 
 ---
 
+## Phase 1 — Tenancy enforcement & auth consolidation — 2026-07-16
+
+**Commits:** `da4047d` (scaffolding), `8c622df` (fan-out + fixes). Branch `production-mes`.
+
+The production blocker from Phase 0 (only 7/108 routes org-scoped; a whole
+unauthenticated observation layer; API-key "open mode") is closed.
+
+### What changed
+
+**Tenant model + migration.** A `TenantScopedMixin` puts a NOT NULL, indexed
+`organization_id` on all 24 tenant tables. Migration `e7a9c4d5f6b8` adds the
+column, backfills legacy NULL rows to a single org, then applies NOT NULL +
+index. Backfill is safe and loud: one existing org → auto; zero orgs → a
+`Default Organization` is created; **multiple** orgs with legacy rows → the
+migration REFUSES unless `TENANCY_BACKFILL_ORG_ID` designates the owner. All
+three paths were exercised on scratch DBs (see gate below). `audit_logs` gets a
+nullable `organization_id` (system events have no org) plus `changed_by_user_id`.
+
+**Single tenant context.** `app/services/tenancy.TenantContext` (frozen
+dataclass: org, user, username, role, data_scope, member, permissions, is_demo,
+is_machine) is resolved once per request by `app/api/rbac.tenant_context`:
+session Bearer → membership → tenant for humans; `X-API-Key` (machine key) +
+explicit `X-Organization-Id` for scripts/CI. **Open mode is removed.** Every
+tenant router is mounted with `require_tenant`; writes carry
+`require_ctx_permission(...)`. Client-supplied org ids are never trusted.
+
+**Auth consolidation.** `app/api/auth.py` is now machine-to-machine only; the
+agronomist/reviewer role keys are retired (a boot warning fires if set) and a
+human presenting any API key gets 401. Production refuses to boot with zero
+active non-demo users (`app/main.py` lifespan). New user-management API:
+`POST /api/org/users`, `.../deactivate`, `.../force-logout` (audit-logged with
+the acting user). Web proxy stopped injecting an API key — it forwards the
+session; the members page gained create/deactivate/force-logout; the legacy
+Streamlit dashboard now sends `X-Organization-Id`.
+
+**Per-service org filtering** (parallel 8-slice workflow): every tenant-scoped
+service function takes a required `*, organization_id`, filters every
+read/write, and does detail-by-id as fetch-then-verify-org so cross-org ids
+answer **404** (indistinguishable from nonexistent), never 403. Aggregates
+(carbon, audit history, system status, review queue, timeline) compute only over
+the caller's org. Worker token flows + webhooks stay public and inherit the org
+from the parent work order / `tenancy.intake_org_id`.
+
+### Adversarial verification (3 agents) → found & fixed, then re-verified clean
+
+- **CRITICAL — privilege escalation via deactivation:** `deactivate_member` set
+  a flag but neither revoked the user's sessions nor stopped `tenant_context`'s
+  legacy fallback from re-granting (and, for workers, *escalating* to engineer)
+  permissions. Fixed: deactivation now revokes all the user's sessions, and the
+  fallback only fires when the user has **zero** membership rows ever (not merely
+  zero active). Re-verified closed across multi-membership / fresh-login /
+  legacy-admin / demo edge cases.
+- **MODERATE — cross-org label disclosure:** carbon `by_lot`/`by_field` returned
+  a foreign `lot_code`/farm name for a planted cross-org id. Fixed: both re-check
+  org before exposing the label, and `work_order_service` now validates all
+  location FKs (field/lot/zone/passport/season) against the caller's org on
+  create AND update, dropping any that don't belong.
+- Minor: photo upload validates `work_order_item_id` belongs to the token's WO.
+
+Regression tests added (`tests/test_tenancy_regressions.py`). One fail-closed
+lock-out edge (a user active only in a non-home org) is noted as a **Phase 2
+follow-up** — strictly a security improvement over the old escalation.
+
+### Gate results (all green)
+
+`pytest -q`: **216 passed** (was 138 at Phase 0; +78 tenancy/regression tests
+across `tests/test_tenancy_{catalog,work_orders,review_timeline,aggregates,
+observations,agronomy,org,regressions}.py`).
+
+Alembic (scratch SQLite; never prod):
+```
+... c5d1e2f3a4b6 -> e7a9c4d5f6b8, tenancy: organization_id on all tenant tables
+alembic check -> No new upgrade operations detected.
+```
+Backfill scenarios verified on legacy DBs (one pre-existing farm + work order):
+```
+single org       -> upgraded OK  (farm_org = 1, wo_org = 1)
+multi org (no env)-> REFUSED      ("Tenancy backfill is AMBIGUOUS ... set TENANCY_BACKFILL_ORG_ID")
+multi org + env=2 -> upgraded OK  (farm_org = 2, wo_org = 2)
+```
+
+`cd web && npm run build`: **clean** (Compiled successfully, 18/18 pages).
+
+Migration head: `e7a9c4d5f6b8`.
+
+### Accept criteria
+
+- Cross-tenant suite green: **yes** — org A vs org B list isolation, cross-org
+  detail/mutation → 404, and org-scoped aggregates covered for every area in the
+  Phase 0 map.
+- No tenant-scoped `select()` without an org filter: **yes** — adversarial grep
+  audit passed; every residual raw `select(Model)` has an adjacent
+  `.where(...organization_id...)` or is a legitimately-exempt token/webhook path.
+- A human cannot authenticate via API key: **yes** — role keys and any human
+  API-key path return 401; only the machine key + `X-Organization-Id` works.
+
+### Deviations / notes
+
+- The plan said "make `organization_id` non-nullable"; in reality ~20 tenant
+  tables had no such column at all (Phase 0 finding), so the migration ADDs +
+  backfills + constrains — larger than the plan implied, but additive and
+  reversible.
+- RLS: `supabase/rls_policies.sql` header updated to note the new direct
+  `organization_id` on all tenant tables (previously parent-join-only); the app
+  layer stays authoritative, RLS regeneration is roadmapped with the wiring work.
+- New env vars documented in `.env.example`: `MACHINE_API_KEY`,
+  `INTAKE_ORGANIZATION_ID`, `TENANCY_BACKFILL_ORG_ID`.
+- Phase 2 follow-ups captured: DB-backed login throttle (still in-process),
+  WhatsApp webhook has no signature check (Telegram does), the non-home-org
+  member lock-out edge.
+
+---
+
 ## Phase 0 — Baseline & branch — 2026-07-16
 
 **Branch:** `production-mes` created from `main` @ `700150c`.
