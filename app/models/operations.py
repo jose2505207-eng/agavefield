@@ -29,13 +29,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
 
 from app.db import Base
-from app.models.database import TimestampMixin
+from app.models.database import TenantScopedMixin, TimestampMixin
 
 
 # --------------------------------------------------------------------------- #
 # Directories / catalogs
 # --------------------------------------------------------------------------- #
-class Assignee(Base, TimestampMixin):
+class Assignee(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "assignees"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -48,7 +48,7 @@ class Assignee(Base, TimestampMixin):
     notes: Mapped[Optional[str]] = mapped_column(Text)
 
 
-class Product(Base, TimestampMixin):
+class Product(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "products"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -75,7 +75,7 @@ class Product(Base, TimestampMixin):
     created_by: Mapped[Optional[str]] = mapped_column(String(128))
 
 
-class Activity(Base, TimestampMixin):
+class Activity(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "activities"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -103,7 +103,7 @@ class Activity(Base, TimestampMixin):
     created_by: Mapped[Optional[str]] = mapped_column(String(128))
 
 
-class Season(Base, TimestampMixin):
+class Season(Base, TimestampMixin, TenantScopedMixin):
     """First-class season (crop cycle / campaign) directory.
 
     History-safe: seasons referenced by work orders are deactivated, never
@@ -138,10 +138,10 @@ class WorkOrder(Base, TimestampMixin):
     zone_id: Mapped[Optional[int]] = mapped_column(ForeignKey("field_zones.id"))
     agave_passport_id: Mapped[Optional[int]] = mapped_column(ForeignKey("agave_passports.id"))
     season_id: Mapped[Optional[int]] = mapped_column(Integer)  # optional, no Season table in MVP
-    # Multi-tenant ownership. Plain nullable Integer (not a DB-level FK) mirrors
-    # season_id, keeping the additive migration SQLite-safe. NULL = legacy /
-    # single-tenant rows (visible to non-demo members; never to demo members).
-    organization_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
+    # Multi-tenant ownership. Plain indexed Integer (not a DB-level FK) mirrors
+    # season_id, keeping migrations SQLite-safe. NOT NULL since Phase 1
+    # (production-mes): legacy NULL rows were backfilled to a single org.
+    organization_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
 
     planned_start_date: Mapped[Optional[datetime]] = mapped_column(DateTime)
     due_date: Mapped[Optional[datetime]] = mapped_column(DateTime)
@@ -187,7 +187,7 @@ class WorkOrderAssignee(Base, TimestampMixin):
     email: Mapped[str] = mapped_column(String(255))
 
 
-class WorkOrderItem(Base, TimestampMixin):
+class WorkOrderItem(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "work_order_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -220,7 +220,7 @@ class WorkOrderItem(Base, TimestampMixin):
 # --------------------------------------------------------------------------- #
 # Execution (immutable submissions)
 # --------------------------------------------------------------------------- #
-class ExecutionRecord(Base, TimestampMixin):
+class ExecutionRecord(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "execution_records"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -265,7 +265,7 @@ class ExecutionRecord(Base, TimestampMixin):
     submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
 
-class PhotoEvidence(Base):
+class PhotoEvidence(Base, TenantScopedMixin):
     __tablename__ = "photo_evidence"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -291,7 +291,7 @@ class PhotoEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class OpsWeatherSnapshot(Base):
+class OpsWeatherSnapshot(Base, TenantScopedMixin):
     __tablename__ = "ops_weather_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -315,7 +315,7 @@ class OpsWeatherSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class Review(Base):
+class Review(Base, TenantScopedMixin):
     __tablename__ = "reviews"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -330,7 +330,7 @@ class Review(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
-class TimelineEvent(Base):
+class TimelineEvent(Base, TenantScopedMixin):
     __tablename__ = "timeline_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -360,8 +360,13 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(32), index=True)
     old_values_json: Mapped[Optional[dict]] = mapped_column(JSON)
     new_values_json: Mapped[Optional[dict]] = mapped_column(JSON)
+    # Tenant attribution. Nullable: system-level events (login failures, boot
+    # checks) have no organization. Tenant reads MUST filter by it.
+    organization_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     changed_by: Mapped[Optional[str]] = mapped_column(String(128))
     changed_by_email: Mapped[Optional[str]] = mapped_column(String(255))
+    # Per-user accountability (Phase 1): the acting AppUser when known.
+    changed_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     reason: Mapped[Optional[str]] = mapped_column(Text)
     ip_address: Mapped[Optional[str]] = mapped_column(String(64))

@@ -1,12 +1,17 @@
-"""FastAPI dependencies for organization RBAC (session-based).
+"""FastAPI dependencies for organization RBAC and tenant resolution.
 
-These resolve the logged-in ``AppUser`` from the signed session Bearer token,
-then their ``OrganizationMember`` (role + effective permissions + data scope),
-and guard endpoints with ``require_permission(...)``.
+Since Phase 1 (PRODUCTION_MES_PLAN.md) this is THE auth layer for every
+tenant-scoped endpoint:
 
-This layer is INDEPENDENT of the API-key RBAC in ``app/api/auth.py`` (which
-gates the legacy ops endpoints) and of the demo read-only guard. The org
-endpoints authenticate humans by session, not by API key.
+- Humans authenticate with a per-user session Bearer token; their tenant is
+  their ``OrganizationMember``'s organization — never a client-supplied id.
+- Machines (seed scripts, CI) authenticate with ``X-API-Key`` (the machine
+  key) plus an explicit ``X-Organization-Id`` header (``app/api/auth.py``).
+- There is no open mode: a request with neither credential is a 401.
+
+:func:`tenant_context` resolves a request-scoped
+:class:`~app.services.tenancy.TenantContext`; services take it and apply the
+mandatory ``organization_id`` filter server-side.
 """
 from __future__ import annotations
 
@@ -15,9 +20,11 @@ from typing import Optional
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.auth import resolve_machine_org
 from app.db import get_db
 from app.models.operations import AppUser, OrganizationMember
 from app.services import auth_service, rbac_service
+from app.services.tenancy import TenantContext, get_organization, machine_context
 
 
 def bearer_token(authorization: Optional[str] = Header(default=None)) -> Optional[str]:
@@ -84,5 +91,83 @@ def require_permission(permission: str):
         if not rbac_service.has_permission(member, permission):
             raise HTTPException(403, f"Missing permission: {permission}")
         return member
+
+    return _dep
+
+
+# --------------------------------------------------------------------------- #
+# Tenant context (Phase 1) — the single auth + tenancy resolution for every
+# tenant-scoped endpoint. FastAPI caches it per request, so using it both as a
+# router-level guard and a handler parameter costs one resolution.
+# --------------------------------------------------------------------------- #
+def tenant_context(
+    token: Optional[str] = Depends(bearer_token),
+    x_api_key: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> TenantContext:
+    # 1) Machine path: valid machine key + explicit org header.
+    try:
+        machine_org = resolve_machine_org(x_api_key, x_organization_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if machine_org is not None:
+        if get_organization(db, machine_org) is None:
+            raise HTTPException(400, f"Unknown or inactive organization {machine_org}")
+        return machine_context(machine_org)
+    if x_api_key:
+        # A key was presented but is not the machine key: reject explicitly so
+        # retired role keys (agronomist/reviewer) fail loudly, not as "no auth".
+        raise HTTPException(401, "Invalid API key (role keys were retired; humans log in)")
+
+    # 2) Human path: per-user session → membership → tenant.
+    user = auth_service.user_from_token(db, token)
+    if user is None:
+        raise HTTPException(401, "Not authenticated")
+    member = rbac_service.get_current_membership(db, user)
+    if member is not None:
+        return TenantContext(
+            organization_id=member.organization_id,
+            user_id=user.id,
+            username=user.username,
+            role=member.role,
+            data_scope=member.data_scope,
+            member=member,
+            permissions=rbac_service.permission_dict(member),
+            is_demo=bool(user.is_demo),
+        )
+    # Legacy fallback: a pre-RBAC AppUser (e.g. the seeded AUTH_ADMIN) with a
+    # home org but no membership row keeps working with role-template
+    # permissions until formally added as a member.
+    if user.organization_id is not None:
+        role = rbac_service.fallback_role_for_user(user)
+        return TenantContext(
+            organization_id=user.organization_id,
+            user_id=user.id,
+            username=user.username,
+            role=role,
+            data_scope="organization",
+            member=None,
+            permissions=rbac_service.resolve_permissions(role),
+            is_demo=bool(user.is_demo),
+        )
+    raise HTTPException(403, "No active organization membership")
+
+
+# Router-level guard alias: mount tenant routers with
+# ``dependencies=[Depends(require_tenant)]``.
+require_tenant = tenant_context
+
+
+def require_ctx_permission(permission: str):
+    """Dependency factory over :func:`tenant_context`.
+
+    403 unless the caller holds ``permission``. Machine callers pass (they act
+    with the full authority of the machine key, already org-pinned)."""
+
+    def _dep(ctx: TenantContext = Depends(tenant_context)) -> TenantContext:
+        if not ctx.has_permission(permission):
+            raise HTTPException(403, f"Missing permission: {permission}")
+        return ctx
 
     return _dep

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api.auth import require_reviewer, require_staff
+from app.api.rbac import require_tenant
 from app.api import (
     alert_routes,
     assignee_routes,
@@ -81,6 +81,28 @@ async def lifespan(_app: FastAPI):
             demo_seed_service.seed_demo_org(_db)
     except Exception as exc:  # pragma: no cover - depends on runtime env
         logger.warning("Startup demo RBAC seeding skipped (%s)", exc)
+    # Production refusal (Phase 1): with open mode removed, a prod deployment
+    # with no real (non-demo) login would be a bricked tenant — refuse to boot
+    # so the operator notices at deploy time, not when a field worker calls.
+    if settings.is_production:  # pragma: no cover - prod-only guard
+        from sqlalchemy import func as _func, select as _select
+
+        from app.db import SessionLocal
+        from app.models.operations import AppUser
+
+        with SessionLocal() as _db:
+            real_users = _db.execute(
+                _select(_func.count())
+                .select_from(AppUser)
+                .where(AppUser.is_demo.is_(False), AppUser.is_active.is_(True))
+            ).scalar()
+        if not real_users:
+            raise RuntimeError(
+                "Refusing to start in production: no active non-demo users exist "
+                "and open mode has been removed. Set AUTH_ADMIN_USERNAME / "
+                "AUTH_ADMIN_PASSWORD (seeded at startup) or create a tenant via "
+                "signup, then redeploy."
+            )
     logger.info(
         "Agave Field Copilot started (env=%s, telegram=%s, whatsapp=%s, vision=%s)",
         settings.app_env,
@@ -183,35 +205,45 @@ def health():
     }
 
 
+# ---------------------------------------------------------------------------
+# Router mounting (Phase 1: every tenant-scoped router requires a resolved
+# TenantContext — session for humans, machine key + X-Organization-Id for
+# scripts. No open mode. Fine-grained permissions are per-route via
+# require_ctx_permission(...); read-only roles are additionally blocked from
+# writes by member_readonly_guard above.)
+# ---------------------------------------------------------------------------
+_tenant = [Depends(require_tenant)]
+
+# Public by design: login/session lifecycle; weather is non-tenant data.
 app.include_router(auth_routes.router)  # public: login / me / logout
-app.include_router(org_routes.router)   # session-auth: org/members/invitations/context
+app.include_router(weather_routes.router)
+# Machine webhooks (shared-secret / platform verification, org via intake config).
 app.include_router(telegram_routes.router)
 app.include_router(whatsapp_routes.router)
-app.include_router(observation_routes.router)
-app.include_router(dashboard_routes.router)
-app.include_router(lot_routes.router)
-# MVP additions
-app.include_router(passport_routes.router)
-app.include_router(task_routes.router)
-app.include_router(alert_routes.router)
-app.include_router(weather_routes.router)
-app.include_router(report_routes.router)
-app.include_router(map_routes.router)
-# Operations / traceability layer.
-# RBAC: staff (admin/agronomist) for catalogs/assignees/work-orders/audit;
-# reviewer+ for review/timeline/carbon reads. Open when no API keys are set.
-# Public (token-based): ops_photo upload + mobile completion.
-_staff = [Depends(require_staff)]
-_reviewer = [Depends(require_reviewer)]
-app.include_router(assignee_routes.router, dependencies=_staff)
-app.include_router(catalog_routes.router, dependencies=_staff)
-app.include_router(season_routes.router, dependencies=_staff)
-app.include_router(audit_routes.router, dependencies=_staff)
-app.include_router(work_order_routes.router, dependencies=_staff)
-app.include_router(ops_photo_routes.router)          # upload is token-authorized
+# Token-authorized worker surface (per-work-order token, no session).
+app.include_router(ops_photo_routes.router)           # upload is token-authorized
 app.include_router(completion_routes.router)          # public worker page (token)
-app.include_router(review_routes.router, dependencies=_reviewer)
-app.include_router(timeline_routes.router, dependencies=_reviewer)
-app.include_router(carbon_routes.router, dependencies=_reviewer)
-app.include_router(execution_routes.router, dependencies=_staff)
-app.include_router(system_routes.router, dependencies=_staff)
+# Session-auth org management (has its own current_user/require_permission deps).
+app.include_router(org_routes.router)
+
+# Observation / intake layer — tenant data, was previously unauthenticated.
+app.include_router(observation_routes.router, dependencies=_tenant)
+app.include_router(dashboard_routes.router, dependencies=_tenant)
+app.include_router(lot_routes.router, dependencies=_tenant)
+app.include_router(passport_routes.router, dependencies=_tenant)
+app.include_router(task_routes.router, dependencies=_tenant)
+app.include_router(alert_routes.router, dependencies=_tenant)
+app.include_router(report_routes.router, dependencies=_tenant)
+app.include_router(map_routes.router, dependencies=_tenant)
+
+# Operations / traceability layer.
+app.include_router(assignee_routes.router, dependencies=_tenant)
+app.include_router(catalog_routes.router, dependencies=_tenant)
+app.include_router(season_routes.router, dependencies=_tenant)
+app.include_router(audit_routes.router, dependencies=_tenant)
+app.include_router(work_order_routes.router, dependencies=_tenant)
+app.include_router(review_routes.router, dependencies=_tenant)
+app.include_router(timeline_routes.router, dependencies=_tenant)
+app.include_router(carbon_routes.router, dependencies=_tenant)
+app.include_router(execution_routes.router, dependencies=_tenant)
+app.include_router(system_routes.router, dependencies=_tenant)

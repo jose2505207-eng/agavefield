@@ -146,18 +146,22 @@ def test_engineer_sees_whole_org(db):
     assert {w.work_order_code for w in visible} == {"WO-A", "WO-B"}
 
 
-def test_demo_member_does_not_see_legacy_null_org_rows(db):
+def test_member_never_sees_other_orgs_rows(db):
+    """Org isolation is strict since Phase 1: NULL-org rows no longer exist
+    (NOT NULL + tenancy backfill), and rows from another org are invisible."""
     org = _org(db)
+    other = rbac_service.get_or_create_organization(db, name="Other Ranch", slug="other-ranch")
     u = _user(db, "demo_admin_x", organization_id=org.id, is_demo=True)
     member = _member(db, org, u, "admin")
-    legacy = WorkOrder(work_order_code="WO-LEG", title="Legacy", status="sent",
-                       organization_id=None, assigned_to_email="x@x.com")
+    foreign = WorkOrder(work_order_code="WO-FOR", title="Foreign", status="sent",
+                        organization_id=other.id, assigned_to_email="x@x.com")
     owned = WorkOrder(work_order_code="WO-OWN", title="Owned", status="sent",
                       organization_id=org.id, assigned_to_email="x@x.com")
-    db.add_all([legacy, owned])
+    db.add_all([foreign, owned])
     db.commit()
-    visible = rbac_service.filter_work_orders_by_scope(member, [legacy, owned], is_demo=True)
-    assert {w.work_order_code for w in visible} == {"WO-OWN"}
+    for demo in (True, False):
+        visible = rbac_service.filter_work_orders_by_scope(member, [foreign, owned], is_demo=demo)
+        assert {w.work_order_code for w in visible} == {"WO-OWN"}
 
 
 def test_work_orders_endpoint_filters_by_session_scope(db):
@@ -208,9 +212,11 @@ def test_context_reports_role_and_dashboard(db):
 
 def test_legacy_admin_without_membership_keeps_full_access(db):
     # A pre-RBAC admin account (no OrganizationMember) must NOT be downgraded to
-    # a worker; the context derives permissions from the legacy web role.
+    # a worker; the context derives permissions from the legacy web role. Phase 1:
+    # they still need a home org (tenancy is mandatory) — membership is optional.
+    org = _org(db)
     u = AppUser(username="legacy_admin", password_hash=auth_service.hash_password("legacy_admin"),
-                role="admin", is_demo=False)
+                role="admin", is_demo=False, organization_id=org.id)
     db.add(u)
     db.commit()
     token = _token(db, u)
@@ -223,6 +229,18 @@ def test_legacy_admin_without_membership_keeps_full_access(db):
     body = {"product_name": "Lime", "carbon_factor_value": 1.0,
             "carbon_factor_unit": "kgCO2e_per_kg_product"}
     assert c.post("/api/products", json=body, headers=_hdr(token)).status_code == 201
+
+
+def test_user_with_no_org_at_all_is_rejected(db):
+    # Phase 1: tenancy is mandatory — a session without membership OR home org
+    # cannot resolve a tenant and is refused (403), not silently unscoped.
+    u = AppUser(username="orphan", password_hash=auth_service.hash_password("orphan-pw"),
+                role="admin", is_demo=False)
+    db.add(u)
+    db.commit()
+    token = _token(db, u)
+    c = _client()
+    assert c.get("/api/work-orders", headers=_hdr(token)).status_code == 403
 
 
 def test_admin_and_permitted_nonadmin_can_create_invites(db):

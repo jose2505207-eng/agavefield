@@ -270,21 +270,21 @@ def user_from_token(db: Session, token: Optional[str]) -> Optional[AppUser]:
 # --------------------------------------------------------------------------- #
 def _ensure_user(
     db: Session, username: str, password: str, role: str, is_demo: bool
-) -> None:
+) -> AppUser:
     existing = get_user(db, username)
     if existing:
-        return
-    db.add(
-        AppUser(
-            username=username,
-            password_hash=hash_password(password),
-            full_name=username.title(),
-            role=role,
-            is_demo=is_demo,
-        )
+        return existing
+    user = AppUser(
+        username=username,
+        password_hash=hash_password(password),
+        full_name=username.title(),
+        role=role,
+        is_demo=is_demo,
     )
+    db.add(user)
     db.commit()
     log.info("Seeded app_user '%s' (role=%s, demo=%s)", username, role, is_demo)
+    return user
 
 
 def seed_users(db: Session) -> None:
@@ -301,13 +301,32 @@ def seed_users(db: Session) -> None:
         is_demo=True,
     )
     if settings.auth_admin_username and settings.auth_admin_password:
-        _ensure_user(
+        admin = _ensure_user(
             db,
             settings.auth_admin_username,
             settings.auth_admin_password,
             role="admin",
             is_demo=False,
         )
+        # Phase 1: humans act within an organization. Attach the seeded admin
+        # to a default org + admin membership so it can authenticate (there is
+        # no open mode). Idempotent; mirrors the tenancy migration's default.
+        from app.services import rbac_service
+
+        if rbac_service.get_current_membership(db, admin) is None:
+            org = rbac_service.get_or_create_organization(
+                db, name="Default Organization", slug="default"
+            )
+            rbac_service.create_member(
+                db,
+                organization_id=org.id,
+                app_user_id=admin.id,
+                role="admin",
+                actor="seed",
+            )
+            if admin.organization_id is None:
+                admin.organization_id = org.id
+            db.flush()
 
 
 # --------------------------------------------------------------------------- #

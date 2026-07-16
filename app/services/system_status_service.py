@@ -12,7 +12,7 @@ from typing import Optional
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.api.auth import auth_enabled
+from app.api.auth import machine_auth_enabled
 from app.config import settings
 from app.models.operations import (
     Activity,
@@ -75,7 +75,8 @@ def status(db: Session, wo_ids: Optional[list] = None) -> dict:
         "storage": {"provider": storage, "configured": storage_configured},
         "email": {"provider": email, "configured": email_configured, "live": email != "console"},
         "weather": {"provider": settings.weather_provider},
-        "rbac_enforced": auth_enabled(),
+        "rbac_enforced": True,  # Phase 1: sessions are mandatory (no open mode)
+        "machine_key_configured": machine_auth_enabled(),
         "ai_image_analysis_enabled": settings.enable_ai_image_analysis,
         "counts": {
             "products": _count(Product),

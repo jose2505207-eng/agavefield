@@ -22,8 +22,10 @@ def log(
     action: str,
     new_values: Optional[dict] = None,
     old_values: Optional[dict] = None,
+    organization_id: Optional[int] = None,
     changed_by: Optional[str] = None,
     changed_by_email: Optional[str] = None,
+    changed_by_user_id: Optional[int] = None,
     reason: Optional[str] = None,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
@@ -34,8 +36,10 @@ def log(
         action=action,
         new_values_json=_jsonable(new_values),
         old_values_json=_jsonable(old_values),
+        organization_id=organization_id,
         changed_by=changed_by,
         changed_by_email=changed_by_email,
+        changed_by_user_id=changed_by_user_id,
         reason=reason,
         ip_address=ip_address,
         user_agent=(user_agent or "")[:512] or None,
@@ -60,12 +64,25 @@ def _jsonable(values: Optional[dict]) -> Optional[dict]:
     return out
 
 
-def history(db: Session, entity_type: str, entity_id: int, limit: int = 200) -> list[AuditLog]:
+def history(
+    db: Session,
+    entity_type: str,
+    entity_id: int,
+    limit: int = 200,
+    *,
+    organization_id: Optional[int] = None,
+) -> list[AuditLog]:
+    """Audit trail for one entity. Pass ``organization_id`` on every tenant
+    read — rows logged without an org (legacy/system) stay visible only to
+    machine callers that pass ``organization_id=None`` explicitly."""
+    stmt = select(AuditLog).where(
+        AuditLog.entity_type == entity_type, AuditLog.entity_id == entity_id
+    )
+    if organization_id is not None:
+        stmt = stmt.where(AuditLog.organization_id == organization_id)
     return list(
         db.execute(
-            select(AuditLog)
-            .where(AuditLog.entity_type == entity_type, AuditLog.entity_id == entity_id)
-            .order_by(AuditLog.timestamp.desc())
+            stmt.order_by(AuditLog.timestamp.desc())
             .limit(limit)
         )
         .scalars()

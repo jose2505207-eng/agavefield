@@ -195,15 +195,11 @@ def can_access_work_order(
     """Whether `member` may see a single work order, honouring org isolation
     and the member's data scope. Mirrors :func:`filter_work_orders_by_scope`."""
     if member is None:
-        return True  # no membership → open/legacy behaviour (unchanged)
-    # Org isolation: demo members are confined to their org; non-demo members
-    # additionally see legacy (NULL-org) rows.
-    if is_demo:
-        if wo.organization_id != member.organization_id:
-            return False
-    else:
-        if wo.organization_id not in (member.organization_id, None):
-            return False
+        return True  # machine / legacy-fallback ctx: org filtering happens in services
+    # Org isolation is strict since Phase 1: NULL-org rows no longer exist
+    # (tenancy migration e7a9c4d5f6b8 backfilled them).
+    if wo.organization_id != member.organization_id:
+        return False
 
     scope = member.data_scope
     if scope == "organization":
@@ -252,7 +248,9 @@ def allowed_work_order_ids(
     orders (their aggregates are correctly empty)."""
     if member is None:
         return None
-    wos = db.execute(select(WorkOrder)).scalars().all()
+    wos = db.execute(
+        select(WorkOrder).where(WorkOrder.organization_id == member.organization_id)
+    ).scalars().all()
     return [w.id for w in wos if can_access_work_order(member, w, is_demo=is_demo)]
 
 

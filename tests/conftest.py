@@ -40,3 +40,70 @@ def db():
         yield session
     finally:
         session.close()
+
+
+# --------------------------------------------------------------------------- #
+# Tenancy fixtures (Phase 1). Every tenant-scoped endpoint requires an
+# authenticated TenantContext, so tests act as an org admin by default.
+# ``org_a`` / ``org_b`` are two independent tenants for cross-tenant tests.
+# --------------------------------------------------------------------------- #
+from types import SimpleNamespace  # noqa: E402
+
+
+def make_tenant(db_session, *, name: str, username: str, password: str = "pass12345!") -> SimpleNamespace:
+    """Create an organization + admin user + live session. Returns
+    ``SimpleNamespace(org_id, user_id, username, token, headers)``."""
+    from app.services import auth_service, rbac_service
+
+    res = rbac_service.register_new_tenant(
+        db_session,
+        organization_name=name,
+        username=username,
+        password=password,
+    )
+    assert res.get("ok"), f"tenant bootstrap failed: {res}"
+    user = auth_service.get_user(db_session, username)
+    token, _ = auth_service.create_session(db_session, user)
+    db_session.commit()
+    return SimpleNamespace(
+        org_id=res["organization_id"],
+        user_id=user.id,
+        username=username,
+        token=token,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+@pytest.fixture
+def org_a(db):
+    return make_tenant(db, name="Rancho Alpha", username="admin_a")
+
+
+@pytest.fixture
+def org_b(db):
+    return make_tenant(db, name="Rancho Beta", username="admin_b")
+
+
+@pytest.fixture
+def auth_headers(org_a):
+    """Default authenticated headers (org A admin) for single-tenant tests."""
+    return org_a.headers
+
+
+@pytest.fixture
+def client():
+    """TestClient for the app (no lifespan side effects)."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def machine_key(monkeypatch):
+    """Enable the machine-to-machine key for a test and return it."""
+    from app.config import settings as _settings
+
+    monkeypatch.setattr(_settings, "machine_api_key", "test-machine-key")
+    return "test-machine-key"

@@ -74,11 +74,18 @@ class Settings(BaseSettings):
     # (`{app_base_url}/work-orders/complete/{token}`), which needs no frontend deploy.
     web_app_base_url: str = ""
 
-    # Role-based access (API keys). If ALL are empty, auth is OPEN (dev mode);
-    # set at least one in production to enforce RBAC on the ops admin endpoints.
+    # Machine-to-machine API key (scripts, CI seeding, integrations). Humans
+    # authenticate with per-user sessions ONLY — there is no open mode. A
+    # machine call must also send X-Organization-Id (see app/api/auth.py).
+    # ADMIN_API_KEY is kept as a legacy alias of MACHINE_API_KEY; the old
+    # AGRONOMIST/REVIEWER role keys are RETIRED and ignored (warned on boot).
+    machine_api_key: str = ""
     admin_api_key: str = ""
-    agronomist_api_key: str = ""
-    reviewer_api_key: str = ""
+    agronomist_api_key: str = ""  # retired — ignored
+    reviewer_api_key: str = ""  # retired — ignored
+    # Organization that owns webhook-ingested records (Telegram/WhatsApp).
+    # Unset -> the oldest active organization (single-tenant intake).
+    intake_organization_id: int = 0
     work_order_link_expiry_days: int = 14
 
     # --- Admin login (web UI accounts; separate from the API-key RBAC above) ---
@@ -185,15 +192,19 @@ def config_problems(s: "Settings") -> tuple[list[str], list[str]]:
             "CORS_ALLOW_ORIGINS is '*' in production — set explicit origins "
             "(dashboard + web frontend URLs)."
         )
-    if s.is_production and not (s.admin_api_key or s.agronomist_api_key or s.reviewer_api_key):
-        critical.append(
-            "No RBAC API keys configured in production — the admin/ops endpoints are "
-            "open to the public. Set ADMIN_API_KEY (and others)."
+    if s.agronomist_api_key or s.reviewer_api_key:
+        warnings.append(
+            "AGRONOMIST_API_KEY / REVIEWER_API_KEY are retired and ignored — humans "
+            "authenticate with per-user sessions; unset these variables."
         )
     if s.is_production and not (s.auth_admin_username and s.auth_admin_password):
+        # The DB may already hold admins created via signup/invites, which a
+        # config-only check cannot see — the authoritative "no users in prod"
+        # refusal happens at startup after seeding (see app/main.py lifespan).
         warnings.append(
-            "No real admin login configured in production — only the read-only DEMO "
-            "account exists. Set AUTH_ADMIN_USERNAME and AUTH_ADMIN_PASSWORD."
+            "No admin login configured in production (AUTH_ADMIN_USERNAME / "
+            "AUTH_ADMIN_PASSWORD) — startup will refuse to boot unless real "
+            "users already exist in the database."
         )
     return critical, warnings
 

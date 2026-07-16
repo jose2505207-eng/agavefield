@@ -33,7 +33,19 @@ class TimestampMixin:
     )
 
 
-class User(Base, TimestampMixin):
+class TenantScopedMixin:
+    """Multi-tenant ownership: every tenant-owned row carries its organization.
+
+    Plain indexed Integer (not a DB-level FK) mirrors ``work_orders.organization_id``,
+    keeping migrations SQLite-safe. NOT NULL: rows can never be created without a
+    tenant. App-layer filtering is authoritative (``app/api/rbac.py`` tenant
+    context); Supabase RLS stays defense-in-depth.
+    """
+
+    organization_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+
+
+class User(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -45,7 +57,7 @@ class User(Base, TimestampMixin):
     observations: Mapped[list["FieldObservation"]] = relationship(back_populates="user")
 
 
-class Farm(Base, TimestampMixin):
+class Farm(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "farms"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -58,7 +70,7 @@ class Farm(Base, TimestampMixin):
     lots: Mapped[list["Lot"]] = relationship(back_populates="farm")
 
 
-class Lot(Base, TimestampMixin):
+class Lot(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "lots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -76,7 +88,7 @@ class Lot(Base, TimestampMixin):
     observations: Mapped[list["FieldObservation"]] = relationship(back_populates="lot")
 
 
-class FieldObservation(Base, TimestampMixin):
+class FieldObservation(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "field_observations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -154,7 +166,7 @@ class FieldObservation(Base, TimestampMixin):
     )
 
 
-class ModelOutput(Base):
+class ModelOutput(Base, TenantScopedMixin):
     """Immutable record of every model inference. Never overwritten."""
 
     __tablename__ = "model_outputs"
@@ -171,7 +183,7 @@ class ModelOutput(Base):
     observation: Mapped[FieldObservation] = relationship(back_populates="model_outputs")
 
 
-class WeatherSnapshot(Base):
+class WeatherSnapshot(Base, TenantScopedMixin):
     __tablename__ = "weather_snapshots"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -194,7 +206,7 @@ class WeatherSnapshot(Base):
     observation: Mapped[FieldObservation] = relationship(back_populates="weather_snapshots")
 
 
-class Escalation(Base):
+class Escalation(Base, TenantScopedMixin):
     __tablename__ = "escalations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -215,7 +227,7 @@ class Escalation(Base):
 # --------------------------------------------------------------------------- #
 # MVP additions: passports, zones, tasks, alerts, validations, reports
 # --------------------------------------------------------------------------- #
-class FieldZone(Base, TimestampMixin):
+class FieldZone(Base, TimestampMixin, TenantScopedMixin):
     """A named zone inside a lot. Kept intentionally light (no GIS yet)."""
 
     __tablename__ = "field_zones"
@@ -228,7 +240,7 @@ class FieldZone(Base, TimestampMixin):
     notes: Mapped[Optional[str]] = mapped_column(Text)
 
 
-class AgavePassport(Base, TimestampMixin):
+class AgavePassport(Base, TimestampMixin, TenantScopedMixin):
     """Persistent memory for a plant / row / zone / lot.
 
     Aggregates the latest health/risk state plus history (photos, observations,
@@ -264,7 +276,7 @@ class AgavePassport(Base, TimestampMixin):
     tasks: Mapped[list["Task"]] = relationship(back_populates="passport")
 
 
-class Task(Base, TimestampMixin):
+class Task(Base, TimestampMixin, TenantScopedMixin):
     __tablename__ = "tasks"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -293,7 +305,7 @@ class Task(Base, TimestampMixin):
     observation: Mapped[Optional[FieldObservation]] = relationship(back_populates="tasks")
 
 
-class Alert(Base):
+class Alert(Base, TenantScopedMixin):
     """Unified alert/notification record (dashboard + external channels)."""
 
     __tablename__ = "alerts"
@@ -316,7 +328,7 @@ class Alert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
-class HumanValidation(Base):
+class HumanValidation(Base, TenantScopedMixin):
     """Immutable record of a human validation/correction (training data)."""
 
     __tablename__ = "human_validations"
@@ -336,7 +348,7 @@ class HumanValidation(Base):
     observation: Mapped[FieldObservation] = relationship(back_populates="validations")
 
 
-class WeeklyReport(Base):
+class WeeklyReport(Base, TenantScopedMixin):
     __tablename__ = "weekly_reports"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
