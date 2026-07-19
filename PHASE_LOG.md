@@ -5,6 +5,52 @@ One dated entry per phase of `PRODUCTION_MES_PLAN.md`. Gate = `pytest -q` green,
 
 ---
 
+## Open Roots module — vertical slice 1 — 2026-07-19
+
+Separate initiative from the numbered MES phases (directive: make AgaveField an
+independent, Open Roots-integratable module). Assessment + design record:
+`docs/open-roots-integration/assessment.md`.
+
+### What shipped
+
+- `module-manifest.json` + startup/CI validation (`module_manifest.py`).
+- `/module/v1`: HMAC service-token auth (stdlib, short-lived, org-scoped),
+  idempotent workspace/project/field mapping via new `external_references`
+  (Open Roots ids never local PKs), **approved intervention → exactly one work
+  order** (DB-unique workflow ref, race-safe), transitions, signed inbound
+  webhook with processed-event dedup, outbox delivery trigger.
+- Work-order **state machine** (`work_order_state.py`): 14 statuses, enforced
+  transitions for module/sync paths, non-enforcing recorder retrofitted onto
+  legacy send/link/cancel/submit; every change appends `work_order_transitions`
+  + bumps new `WorkOrder.sync_version`; new provenance columns
+  (`source_*`, `external_workflow_id`, started/completed/cancelled_at).
+- Transactional **event outbox** (`event_outbox`) + signed webhook delivery
+  with retry/backoff; events: work_order created/approved/assigned/started/
+  paused/blocked/completed/cancelled + observation.created (execution submit).
+- `/sync/v1`: pull snapshots by worker token; push with client-UUID mutation
+  ledger (`sync_mutations`, exactly-once replay), savepoint-per-mutation
+  partial success, visible conflicts, graceful expired-token handling.
+- Contracts (`contracts/events/*.schema.json`), docs
+  (`docs/open-roots-integration/overview.md`, `docs/offline/sync-protocol.md`),
+  `.env.example` + CLAUDE.md updated.
+
+### Gate results (all green)
+
+`pytest -q`: **272 passed** (+44: `test_module_v1.py`, `test_sync_v1.py`,
+`test_work_order_state.py`, `test_event_outbox.py` — incl. the full vertical
+slice test: intervention → offline batch → completion event correlated to the
+external workflow). Alembic scratch SQLite: `f1c8b2d3e4a5 -> a9c8d7e6f5b4`,
+`alembic check` clean. `web/` untouched (backend-only slice).
+
+### Follow-ups
+
+Consumed membership/permission events; PWA sync client in `web/` (move the
+IndexedDB queue onto /sync/v1); embedded `/embed/*` routes; resumable
+attachment sessions; device registration/revocation; generated SDKs + CI
+contract jobs; strict enforcement on legacy status paths.
+
+---
+
 ## Phase 2 — Serverless-safe state & abuse protection — 2026-07-16
 
 **Commit:** `c843f9f`. Branch `production-mes`. Migration head `f1c8b2d3e4a5`.

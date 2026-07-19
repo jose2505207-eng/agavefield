@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agave-field.dev/contracts/events/agave.work_order.completed.schema.json",
+  "title": "agave.work_order.completed — data payload (event_version 1.0)",
+  "description": "Published when a work order transitions to `completed`. `external_workflow_id` links the completion back to the originating Open Roots workflow / approved intervention.",
+  "type": "object",
+  "required": ["work_order_id", "work_order_code", "status", "sync_version"],
+  "properties": {
+    "work_order_id": {"type": "integer"},
+    "work_order_code": {"type": "string"},
+    "from_status": {"type": "string"},
+    "status": {"const": "completed"},
+    "sync_version": {"type": "integer"},
+    "source": {"type": "string", "enum": ["local", "open_roots"]},
+    "source_module": {"type": ["string", "null"]},
+    "source_resource_type": {"type": ["string", "null"]},
+    "source_resource_id": {"type": ["string", "null"]},
+    "external_workflow_id": {"type": ["string", "null"]}
+  }
+}

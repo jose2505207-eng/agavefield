@@ -30,9 +30,11 @@ from app.api import (
     dashboard_routes,
     lot_routes,
     map_routes,
+    module_v1,
     observation_routes,
     passport_routes,
     report_routes,
+    sync_v1,
     task_routes,
     telegram_routes,
     weather_routes,
@@ -54,6 +56,16 @@ async def lifespan(_app: FastAPI):
     # open RBAC). In dev/test this only logs warnings, so the app still boots on
     # empty defaults.
     validate_runtime(settings)
+    # Module contract: the manifest is validated at startup (and in CI). An
+    # invalid manifest is a broken published contract — refuse in production.
+    try:
+        from app.services import module_manifest
+
+        module_manifest.load_manifest()
+    except Exception as exc:
+        if settings.is_production:  # pragma: no cover - prod-only guard
+            raise RuntimeError(f"module-manifest.json is invalid: {exc}")
+        logger.warning("module-manifest.json problem (non-prod, not blocking): %s", exc)
     # Best-effort schema ensure. Must never crash startup: on serverless
     # (Vercel) the filesystem is read-only and the DB schema already exists
     # (created via supabase_schema.sql), so a failure here is non-fatal.
@@ -225,6 +237,11 @@ app.include_router(ops_photo_routes.router)           # upload is token-authoriz
 app.include_router(completion_routes.router)          # public worker page (token)
 # Session-auth org management (has its own current_user/require_permission deps).
 app.include_router(org_routes.router)
+# Open Roots module surface: service-token machine auth (503 when unconfigured);
+# discovery endpoints (manifest/health/readiness/capabilities) are public.
+app.include_router(module_v1.router)
+# Offline device sync: worker-token authorized per mutation, per-IP rate limited.
+app.include_router(sync_v1.router)
 
 # Observation / intake layer — tenant data, was previously unauthenticated.
 app.include_router(observation_routes.router, dependencies=_tenant)

@@ -56,6 +56,21 @@ compliance lead. The product equation:
   read the stored booleans, never the role string. Full spec: `docs/RBAC.md`.
   Migration head: **`b4b8620239bc`** (baseline `49fa233d5c67`).
 
+## Open Roots module layer (integration surface)
+AgaveField doubles as an installable **Open Roots module** while staying fully
+standalone (`AGAVE_DEPLOYMENT_MODE=standalone|open_roots`; field ops never
+depend on Open Roots). Pieces: `module-manifest.json` (validated at startup),
+`/module/v1` (HMAC service-token machine API: workspace/project/field mapping,
+idempotent approved-intervention → work order, transitions, signed webhook
+receiver), `/sync/v1` (offline device sync: worker-token mutations,
+exactly-once ledger, partial success, conflicts), work-order **state machine**
+(`work_order_state.py` — all transitions recorded in `work_order_transitions`,
+`sync_version` bump), transactional **event outbox** (signed webhook delivery).
+Open Roots ids live ONLY in `external_references` (never local PKs). Contracts
+in `contracts/`; docs in `docs/open-roots-integration/` + `docs/offline/`.
+Never import Open Roots/Keyline code or share a DB. Migration head:
+**`a9c8d7e6f5b4`**.
+
 ## Module boundary (two subsystems)
 This app hosts **two overlapping domains on one DB/app**. Know which you're in
 before extending. Full definition: `docs/wiki/data-flow.md`.

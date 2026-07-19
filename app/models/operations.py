@@ -152,6 +152,20 @@ class WorkOrder(Base, TimestampMixin):
 
     status: Mapped[str] = mapped_column(String(24), default="draft", index=True)
 
+    # Module-integration provenance (Open Roots / Keyline recommendations arrive
+    # as normalized intervention requests; their ids are references, never PKs).
+    source: Mapped[str] = mapped_column(String(24), default="local")  # local|open_roots
+    source_module: Mapped[Optional[str]] = mapped_column(String(64))
+    source_resource_type: Mapped[Optional[str]] = mapped_column(String(64))
+    source_resource_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)
+    external_workflow_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)
+    # Optimistic sync token: bumped on every state transition / module update so
+    # offline devices can detect staleness. Never reset.
+    sync_version: Mapped[int] = mapped_column(Integer, default=1)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
     secure_access_token_hash: Mapped[Optional[str]] = mapped_column(String(128), index=True)
     secure_link_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime)

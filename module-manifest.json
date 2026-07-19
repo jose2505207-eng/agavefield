@@ -1,0 +1,100 @@
+{
+  "schema_version": "1.0",
+  "module_id": "agave-field",
+  "name": "AgaveField",
+  "version": "0.1.0",
+  "description": "Offline-capable field operations, work orders, inspections, and observations for agave production.",
+  "maintainer": {
+    "name": "Open Roots",
+    "url": null
+  },
+  "license": "LICENSE-TO-BE-CONFIRMED",
+  "core_compatibility": {
+    "open_roots_api": ">=1.0.0 <2.0.0",
+    "module_protocol": "1.x"
+  },
+  "integration": {
+    "api_base_path": "/module/v1",
+    "sync_base_path": "/sync/v1",
+    "health_path": "/module/v1/health",
+    "readiness_path": "/module/v1/readiness",
+    "capabilities_path": "/module/v1/capabilities",
+    "manifest_path": "/module/v1/manifest",
+    "webhook_receiver_path": "/module/v1/webhooks/open-roots",
+    "outbox_delivery_path": "/module/v1/outbox/deliver",
+    "auth": {
+      "scheme": "hmac-service-token",
+      "audience": "agave-field",
+      "token_header": "Authorization: Bearer <service-token>",
+      "token_ttl_seconds": 300,
+      "signature_header": "X-Agave-Signature"
+    }
+  },
+  "capabilities": [
+    "work-orders",
+    "field-tasks",
+    "observations",
+    "offline-data-entry",
+    "attachments",
+    "crew-assignments",
+    "carbon-accounting",
+    "audit-trail"
+  ],
+  "permissions": [
+    "agave.workspace.read",
+    "agave.workspace.manage",
+    "agave.project.read",
+    "agave.project.manage",
+    "agave.field.read",
+    "agave.work_order.read",
+    "agave.work_order.create",
+    "agave.work_order.approve",
+    "agave.work_order.assign",
+    "agave.work_order.execute",
+    "agave.work_order.complete",
+    "agave.work_order.cancel",
+    "agave.task.read",
+    "agave.task.execute",
+    "agave.observation.read",
+    "agave.observation.create",
+    "agave.form.read",
+    "agave.attachment.upload",
+    "agave.activity.read",
+    "agave.sync",
+    "agave.admin"
+  ],
+  "events_published": [
+    "agave.work_order.created",
+    "agave.work_order.approved",
+    "agave.work_order.assigned",
+    "agave.work_order.started",
+    "agave.work_order.paused",
+    "agave.work_order.blocked",
+    "agave.work_order.completed",
+    "agave.work_order.cancelled",
+    "agave.observation.created"
+  ],
+  "events_consumed": [
+    "openroots.work_order.requested",
+    "openroots.intervention.approved",
+    "openroots.workflow.cancelled",
+    "openroots.field.boundary.updated",
+    "openroots.module.enabled",
+    "openroots.module.disabled"
+  ],
+  "frontend": {
+    "embedded_routes": [],
+    "notes": "Embedded /embed/* routes ship in a later phase; the worker mobile flow is /complete/{token}."
+  },
+  "configuration_schema": {
+    "type": "object",
+    "properties": {
+      "AGAVE_DEPLOYMENT_MODE": {"type": "string", "enum": ["standalone", "open_roots"]},
+      "OPEN_ROOTS_CLIENT_ID": {"type": "string"},
+      "OPEN_ROOTS_CLIENT_SECRET": {"type": "string", "description": "Shared HMAC secret; rotate on both sides."},
+      "OPEN_ROOTS_EVENTS_URL": {"type": "string", "description": "Webhook URL that receives published events."},
+      "OPEN_ROOTS_WEBHOOK_SECRET": {"type": "string", "description": "Signs outbound event payloads (falls back to client secret)."}
+    },
+    "required": ["OPEN_ROOTS_CLIENT_SECRET"]
+  }
+}

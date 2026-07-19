@@ -21,7 +21,13 @@ from app.models.operations import (
     WorkOrder,
     WorkOrderItem,
 )
-from app.services import audit_service, carbon_service, ops_weather_service
+from app.services import (
+    audit_service,
+    carbon_service,
+    event_outbox_service,
+    ops_weather_service,
+    work_order_state,
+)
 
 logger = logging.getLogger("agave.execution")
 
@@ -154,13 +160,43 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
                 carbon_kgco2e=total, weather_snapshot_id=weather_id,
                 created_by=payload.submitted_by_name,
             ))
+        # Publish the field observation (execution record) to the module outbox.
+        # Append-only: observations always merge; revisions reference the prior
+        # record instead of overwriting it.
+        event_outbox_service.emit(
+            db, event_type="agave.observation.created", organization_id=org_id,
+            actor={"type": "worker", "id": payload.submitted_by_email or payload.submitted_by_name},
+            data={
+                "observation_type": "work-completion",
+                "execution_record_id": er.id,
+                "work_order_id": wo.id,
+                "work_order_code": wo.work_order_code,
+                "work_order_item_id": item.id,
+                "external_workflow_id": wo.external_workflow_id,
+                "is_revision_of_id": prior_id,
+                "gps_latitude": payload.gps_latitude,
+                "gps_longitude": payload.gps_longitude,
+                "gps_accuracy": payload.gps_accuracy,
+                "observed_at": (payload.execution_completed_at or datetime.utcnow()).isoformat(),
+                "manual_note": s.manual_note,
+                "photo_evidence_ids": [p.id for p in photos],
+                "carbon_kgco2e": total,
+                "compliance_status": compliance,
+            },
+        )
         results.append({
             "work_order_item_id": item.id, "execution_record_id": er.id,
             "actual_carbon_kgco2e": total, "carbon_status": carbon_status,
             "compliance_status": compliance, "warnings": warnings, "photos": len(photos),
         })
 
-    wo.status = "submitted"
+    # Route the status change through the state machine (history + sync_version);
+    # non-enforcing here because re-submissions arrive while already `submitted`.
+    work_order_state.record(
+        db, wo, "submitted",
+        actor=payload.submitted_by_name or payload.submitted_by_email,
+        actor_type="worker_token", source="standalone",
+    )
     wo.submitted_at = datetime.utcnow()
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="submit",

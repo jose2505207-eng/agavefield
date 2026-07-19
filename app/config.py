@@ -125,6 +125,26 @@ class Settings(BaseSettings):
     # --- Escalation ---
     escalation_cooldown_hours: int = 24
 
+    # --- Open Roots module integration ---
+    # standalone: AgaveField runs on its own (default; nothing changes).
+    # open_roots: AgaveField also acts as an installed Open Roots module.
+    # The /module/v1 machine surface activates only when a client secret is set,
+    # regardless of mode — standalone field operations never depend on it.
+    agave_deployment_mode: str = "standalone"  # standalone | open_roots
+    module_version: str = "0.1.0"
+    # Machine-to-machine trust: Open Roots signs short-lived service tokens with
+    # this shared secret (HMAC, same stdlib scheme as session tokens). Rotate by
+    # setting a new secret on both sides.
+    open_roots_client_id: str = "open-roots"
+    open_roots_client_secret: str = ""
+    open_roots_service_token_ttl_seconds: int = 300
+    # Outbound event delivery (transactional outbox -> signed webhook).
+    open_roots_events_url: str = ""
+    open_roots_webhook_secret: str = ""  # signs outbound event payloads
+    outbox_max_attempts: int = 8
+    # /sync/v1 device sync (public, worker-token-authorized, per-IP limited).
+    sync_rate_limit: int = 120
+
     # --- Rate limiting (DB-backed; serverless-safe) ---
     # Login lockout: after N failed attempts per (ip, username) within the
     # window, further attempts are refused until the window rolls off.

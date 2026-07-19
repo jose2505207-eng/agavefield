@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agave-field.dev/contracts/events/envelope.schema.json",
+  "title": "AgaveField event envelope",
+  "description": "Versioned envelope for every event AgaveField publishes to Open Roots. Delivered as a signed webhook POST (X-Agave-Signature: sha256=<hmac-sha256 hex of the exact body bytes>).",
+  "type": "object",
+  "required": ["event_id", "event_type", "event_version", "occurred_at", "source", "correlation_id", "data"],
+  "properties": {
+    "event_id": {"type": "string", "format": "uuid"},
+    "event_type": {"type": "string", "pattern": "^agave\\.[a-z_]+\\.[a-z_]+$"},
+    "event_version": {"type": "string", "pattern": "^\\d+\\.\\d+$"},
+    "occurred_at": {"type": "string", "description": "RFC3339 UTC timestamp"},
+    "source": {"const": "agave-field"},
+    "source_version": {"type": "string"},
+    "installation_id": {"type": ["string", "null"]},
+    "organization_id": {"type": ["string", "null"], "description": "EXTERNAL Open Roots organization id (never an AgaveField PK); null when the tenant is not mapped"},
+    "project_id": {"type": ["string", "null"], "description": "External Open Roots project id"},
+    "field_id": {"type": ["string", "null"], "description": "External Open Roots field id"},
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {"type": "string", "enum": ["user", "worker", "device", "service", "open_roots"]},
+        "id": {"type": ["string", "null"]}
+      }
+    },
+    "correlation_id": {"type": "string"},
+    "causation_id": {"type": ["string", "null"]},
+    "data": {"type": "object"}
+  }
+}

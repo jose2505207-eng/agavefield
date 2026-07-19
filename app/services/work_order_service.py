@@ -33,7 +33,7 @@ from app.models.operations import (
     WorkOrderAssignee,
     WorkOrderItem,
 )
-from app.services import audit_service, carbon_service
+from app.services import audit_service, carbon_service, work_order_state
 
 logger = logging.getLogger("agave.workorder")
 
@@ -373,7 +373,7 @@ def generate_link(
         return None
     minted = _mint_link(wo)
     if wo.status == "draft":
-        wo.status = "sent"
+        work_order_state.record(db, wo, "sent", actor=actor, source="standalone")
         wo.sent_at = datetime.utcnow()
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="generate_link",
@@ -484,7 +484,7 @@ def send_work_order(
         results.append({"email": recipient, "delivered": bool(delivered)})
 
     wo.sent_at = datetime.utcnow()
-    wo.status = "sent"
+    work_order_state.record(db, wo, "sent", actor=actor, source="standalone")
     db.flush()
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="send_email",
                       new_values={"recipients": results, "provider": provider},
@@ -530,7 +530,7 @@ def cancel_work_order(
     if wo.status in _TERMINAL_STATUSES:
         return {"error": "not_cancellable", "status": wo.status}
     old_status = wo.status
-    wo.status = "cancelled"
+    work_order_state.record(db, wo, "cancelled", actor=actor, source="standalone")
     # Kill any live completion link so a worker can't submit against a dead order.
     wo.secure_access_token_hash = None
     wo.secure_link_expires_at = None

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agave-field.dev/contracts/events/agave.observation.created.schema.json",
+  "title": "agave.observation.created — data payload (event_version 1.0)",
+  "description": "Published for every immutable execution record (field observation) a worker submits. Append-only: revisions reference the prior record via is_revision_of_id, never overwrite it.",
+  "type": "object",
+  "required": ["observation_type", "execution_record_id", "work_order_id", "observed_at"],
+  "properties": {
+    "observation_type": {"type": "string"},
+    "execution_record_id": {"type": "integer"},
+    "work_order_id": {"type": "integer"},
+    "work_order_code": {"type": "string"},
+    "work_order_item_id": {"type": "integer"},
+    "external_workflow_id": {"type": ["string", "null"]},
+    "is_revision_of_id": {"type": ["integer", "null"]},
+    "gps_latitude": {"type": ["number", "null"]},
+    "gps_longitude": {"type": ["number", "null"]},
+    "gps_accuracy": {"type": ["number", "null"]},
+    "observed_at": {"type": "string"},
+    "manual_note": {"type": ["string", "null"]},
+    "photo_evidence_ids": {"type": "array", "items": {"type": "integer"}},
+    "carbon_kgco2e": {"type": ["number", "null"]},
+    "compliance_status": {"type": "string"}
+  }
+}
