@@ -168,6 +168,46 @@ def get_assignees(db: Session, work_order_id: int, *, organization_id: int) -> l
     return []
 
 
+class WorkOrderValidationError(Exception):
+    """Client-fixable problem with a work-order payload (route answers 400)."""
+
+
+def _apply_planting_context(db: Session, data: dict, *, organization_id: int) -> None:
+    """Validate ``planting_id`` and reconcile location fields against it.
+
+    Rules (multi-crop Phase 1):
+    - The planting must exist, belong to the caller's org, and be planned/active.
+    - If the payload supplies a lot/field/season that CONFLICTS with the
+      planting's, reject (400) — silent overwrites hide data-entry mistakes.
+    - Any location field the payload omits is DERIVED from the planting.
+    Crop identity is never taken from AgavePassport for this path.
+    """
+    planting_id = data.get("planting_id")
+    if planting_id is None:
+        return
+    from app.services import planting_service
+
+    try:
+        planting = planting_service.resolve_for_work_order(
+            db, planting_id, organization_id=organization_id
+        )
+    except planting_service.PlantingError as exc:
+        raise WorkOrderValidationError(str(exc))
+
+    # (payload key on WorkOrder) -> planting attribute
+    for wo_key, planting_attr in (("lot_id", "lot_id"), ("field_id", "farm_id"),
+                                  ("season_id", "season_id")):
+        planting_value = getattr(planting, planting_attr)
+        supplied = data.get(wo_key)
+        if supplied is not None and planting_value is not None and supplied != planting_value:
+            raise WorkOrderValidationError(
+                f"{wo_key}={supplied} conflicts with the selected planting "
+                f"({wo_key}={planting_value}); leave it blank to inherit from the planting"
+            )
+        if supplied is None and planting_value is not None:
+            data[wo_key] = planting_value
+
+
 def _validate_location_refs(db: Session, data: dict, *, organization_id: int) -> None:
     """Drop location/season FKs that don't belong to the caller's org.
 
@@ -196,9 +236,12 @@ def _validate_location_refs(db: Session, data: dict, *, organization_id: int) ->
 def create_work_order(
     db: Session, data: dict, items: list[dict], actor: Optional[str] = None,
     *, organization_id: int, actor_user_id: Optional[int] = None,
+    validate_planting: bool = True,
 ) -> WorkOrder:
     assignee_ids = data.pop("assignee_ids", None)
     data.pop("organization_id", None)  # never trust client-supplied org
+    if validate_planting:
+        _apply_planting_context(db, data, organization_id=organization_id)
     _validate_location_refs(db, data, organization_id=organization_id)
     wo = WorkOrder(
         work_order_code=generate_work_order_code(db),
@@ -253,6 +296,7 @@ def duplicate_work_order(
         "title": f"{src.title} (copy)", "description": src.description,
         "field_id": src.field_id, "lot_id": src.lot_id, "zone_id": src.zone_id,
         "agave_passport_id": src.agave_passport_id, "season_id": src.season_id,
+        "planting_id": src.planting_id,
         "assigned_to_id": src.assigned_to_id, "assigned_to_email": src.assigned_to_email,
         "assignee_ids": src_assignee_ids or None,
         "required_photo_evidence_count": src.required_photo_evidence_count,
@@ -273,8 +317,11 @@ def duplicate_work_order(
         "requires_weather_snapshot": it.requires_weather_snapshot,
         "requires_manual_note": it.requires_manual_note,
     } for it in get_items(db, source_id, organization_id=organization_id)]
+    # A copy carries the source's planting_id verbatim; skip open-status
+    # re-validation so a WO can still be duplicated after its planting closed.
     return create_work_order(db, data, items, actor=actor,
-                             organization_id=organization_id, actor_user_id=actor_user_id)
+                             organization_id=organization_id, actor_user_id=actor_user_id,
+                             validate_planting=False)
 
 
 def list_work_orders(
@@ -316,6 +363,7 @@ def update_work_order(
         return None
     assignee_ids = data.pop("assignee_ids", None)
     data.pop("organization_id", None)  # tenant is immutable
+    _apply_planting_context(db, data, organization_id=organization_id)
     _validate_location_refs(db, data, organization_id=organization_id)
     old = {k: getattr(wo, k) for k in data if hasattr(wo, k)}
     for k, v in data.items():

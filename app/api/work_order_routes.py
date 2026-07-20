@@ -98,10 +98,13 @@ def create_work_order(payload: WorkOrderCreate, db: Session = Depends(get_db),
     items = [i.model_dump() for i in payload.items]
     if not items:
         raise HTTPException(400, "A work order needs at least one checklist item")
-    wo = work_order_service.create_work_order(
-        db, data, items, actor=ctx.username,
-        organization_id=ctx.organization_id, actor_user_id=ctx.user_id,
-    )
+    try:
+        wo = work_order_service.create_work_order(
+            db, data, items, actor=ctx.username,
+            organization_id=ctx.organization_id, actor_user_id=ctx.user_id,
+        )
+    except work_order_service.WorkOrderValidationError as exc:
+        raise HTTPException(400, str(exc))
     db.commit()
     db.refresh(wo)
     return _detail(db, wo, ctx.organization_id)
@@ -119,10 +122,13 @@ def update_work_order(work_order_id: int, payload: WorkOrderUpdate,
     # and must not be silently edited. Use cancel/duplicate instead.
     if existing.status in work_order_service._TERMINAL_STATUSES:
         raise HTTPException(409, f"Cannot edit a {existing.status} work order")
-    wo = work_order_service.update_work_order(
-        db, work_order_id, payload.model_dump(exclude_none=True), actor=ctx.username,
-        organization_id=ctx.organization_id, actor_user_id=ctx.user_id,
-    )
+    try:
+        wo = work_order_service.update_work_order(
+            db, work_order_id, payload.model_dump(exclude_none=True), actor=ctx.username,
+            organization_id=ctx.organization_id, actor_user_id=ctx.user_id,
+        )
+    except work_order_service.WorkOrderValidationError as exc:
+        raise HTTPException(400, str(exc))
     db.commit()
     db.refresh(wo)
     return _read(db, wo, ctx.organization_id)

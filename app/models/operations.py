@@ -139,6 +139,9 @@ class WorkOrder(Base, TimestampMixin):
     zone_id: Mapped[Optional[int]] = mapped_column(ForeignKey("field_zones.id"))
     agave_passport_id: Mapped[Optional[int]] = mapped_column(ForeignKey("agave_passports.id"))
     season_id: Mapped[Optional[int]] = mapped_column(Integer)  # optional, no Season table in MVP
+    # Multi-crop context (additive; legacy orders have NULL and keep working).
+    # New crop identity comes from the Planting, never from AgavePassport.
+    planting_id: Mapped[Optional[int]] = mapped_column(ForeignKey("plantings.id"), index=True)
     # Multi-tenant ownership. Plain indexed Integer (not a DB-level FK) mirrors
     # season_id, keeping migrations SQLite-safe. NOT NULL since Phase 1
     # (production-mes): legacy NULL rows were backfilled to a single org.

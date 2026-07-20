@@ -54,7 +54,10 @@ compliance lead. The product equation:
   guard** in `app/main.py` blocks writes by auditor/worker roles (twin of the
   demo guard). Roles seed defaults but permissions are per-member overridable —
   read the stored booleans, never the role string. Full spec: `docs/RBAC.md`.
-  Migration head: **`b4b8620239bc`** (baseline `49fa233d5c67`).
+  Migration head (current, whole app): **`b7d4e9f10a23`** (baseline
+  `49fa233d5c67`). (This RBAC layer landed at `b4b8620239bc`; later heads:
+  tenancy `e7a9c4d5f6b8`, rate limits `f1c8b2d3e4a5`, Open Roots module
+  `a9c8d7e6f5b4`, multi-crop `b7d4e9f10a23`.)
 
 ## Open Roots module layer (integration surface)
 AgaveField doubles as an installable **Open Roots module** while staying fully
@@ -70,6 +73,23 @@ Open Roots ids live ONLY in `external_references` (never local PKs). Contracts
 in `contracts/`; docs in `docs/open-roots-integration/` + `docs/offline/`.
 Never import Open Roots/Keyline code or share a DB. Migration head:
 **`a9c8d7e6f5b4`**.
+
+## Multi-crop layer (crop identity + planting/crop-cycle context)
+AgaveField is generalizing into a multi-crop engine **in place** (agave stays
+the first distribution). Phase 1 shipped `app/models/crops.py`
+(`CropDefinition` → `CropVariety` → `Planting`), services
+(`crop_service`, `planting_service`), routes (`/api/crops`, `/api/plantings`),
+and an optional `WorkOrder.planting_id`. New crop logic reads
+`Planting.crop_id` — **never** `AgavePassport` and never `Lot.crop_type`.
+`Lot.crop_type` is now a **deprecated compatibility field** (kept, default
+unchanged); do not build new logic on it. Crops/varieties are shared identity
+(org-neutral); plantings are tenant-scoped + data-scope filtered. A lot may
+have many plantings (rotation / intercropping). Legacy agave tables
+(`agave_passports`, `agave_passport_id`) are untouched. Opt-in backfill:
+`scripts/backfill_crop_context.py` (dry-run by default). Migration head:
+**`b7d4e9f10a23`**. Full spec: `docs/architecture/multi-crop-migration.md`.
+Deferred: generic `ManagementUnit`, crop activity packs, generalizing the
+observation layer, crop-specific AI, rebranding.
 
 ## Module boundary (two subsystems)
 This app hosts **two overlapping domains on one DB/app**. Know which you're in

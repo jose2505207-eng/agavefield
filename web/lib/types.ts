@@ -90,3 +90,46 @@ export interface WorkOrdersResult {
   data: WorkOrderSummary[];
   isDemo: boolean;
 }
+
+// --- Multi-crop layer (mirrors app/models/crop_schemas.py) ---
+export interface Crop {
+  id: number;
+  code: string;
+  common_name: string;
+  scientific_name?: string | null;
+  description?: string | null;
+  default_tracking_level: string;
+  active: boolean;
+}
+
+export interface CropVariety {
+  id: number;
+  crop_id: number;
+  code: string;
+  name: string;
+  active: boolean;
+}
+
+export interface Lot {
+  id: number;
+  farm_id?: number | null;
+  lot_code: string;
+  crop_type?: string | null;
+}
+
+export interface Planting {
+  id: number;
+  planting_code: string;
+  crop_id: number;
+  variety_id?: number | null;
+  farm_id?: number | null;
+  lot_id?: number | null;
+  season_id?: number | null;
+  status: string;
+  tracking_level: string;
+  planted_at?: string | null;
+  crop_code?: string | null;
+  crop_common_name?: string | null;
+  variety_code?: string | null;
+  variety_name?: string | null;
+}

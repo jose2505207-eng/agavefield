@@ -16,6 +16,7 @@ from app.db import Base
 from app.models import database as _models  # noqa: F401  (register agronomy tables)
 from app.models import operations as _ops  # noqa: F401  (register ops/traceability tables)
 from app.models import integration as _integration  # noqa: F401  (register module-integration tables)
+from app.models import crops as _crops  # noqa: F401  (register crop/planting tables)
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

@@ -10,8 +10,9 @@ import { EmptyState } from "@/components/empty-state";
 import { DemoBadge } from "@/components/demo-badge";
 import {
   getWorkOrders, listActivities, listAssignees, listProducts, createWorkOrder, sendWorkOrder,
-  updateWorkOrder, cancelWorkOrder, generateWorkOrderLink,
+  updateWorkOrder, cancelWorkOrder, generateWorkOrderLink, listPlantings,
 } from "@/lib/api";
+import type { Planting } from "@/lib/types";
 import { useAuth } from "@/lib/auth";
 import { DEMO_WORK_ORDERS } from "@/lib/demo";
 
@@ -27,6 +28,7 @@ export default function WorkOrdersPage() {
   const [activities, setActivities] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [assignees, setAssignees] = useState<any[]>([]);
+  const [plantings, setPlantings] = useState<Planting[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
   const [linkFor, setLinkFor] = useState<{ id: number; link: string } | null>(null);
@@ -39,15 +41,17 @@ export default function WorkOrdersPage() {
       setActivities([]);
       setProducts([]);
       setAssignees([]);
+      setPlantings([]);
       return;
     }
     try {
-      const [wo, acts, prods, asg] = await Promise.all([
-        getWorkOrders(false), listActivities(), listProducts(), listAssignees(),
+      const [wo, acts, prods, asg, plts] = await Promise.all([
+        getWorkOrders(false), listActivities(), listProducts(), listAssignees(), listPlantings(),
       ]);
       setActivities(Array.isArray(acts) ? acts : []);
       setProducts(Array.isArray(prods) ? prods : []);
       setAssignees(Array.isArray(asg) ? asg : []);
+      setPlantings(Array.isArray(plts) ? plts : []);
       setRows(wo.data);
     } catch {
       setRows([]);
@@ -125,6 +129,7 @@ export default function WorkOrdersPage() {
           activities={activities}
           products={products}
           assignees={assignees}
+          plantings={plantings}
           onCancel={() => setShowForm(false)}
           onCreated={(code) => { setShowForm(false); setMsg({ text: `Created ${code}`, ok: true }); load(); }}
           onError={(t) => setMsg({ text: t, ok: false })}
@@ -302,11 +307,12 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
   );
 }
 
-function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated, onError }: {
-  activities: any[]; products: any[]; assignees: any[];
+function NewWorkOrderForm({ activities, products, assignees, plantings, onCancel, onCreated, onError }: {
+  activities: any[]; products: any[]; assignees: any[]; plantings: Planting[];
   onCancel: () => void; onCreated: (code: string) => void; onError: (t: string) => void;
 }) {
   const [title, setTitle] = useState("");
+  const [plantingId, setPlantingId] = useState("");
   const [lot, setLot] = useState("");
   const [due, setDue] = useState("");
   const [activityId, setActivityId] = useState(activities[0]?.id ? String(activities[0].id) : "");
@@ -320,13 +326,19 @@ function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated
   const [busy, setBusy] = useState(false);
 
   const selectedProduct = products.find((p) => String(p.id) === productId);
+  const selectedPlanting = plantings.find((p) => String(p.id) === plantingId);
+  // When a planting is chosen it owns the location — derive & lock the lot field.
+  const lockedLot = selectedPlanting?.lot_id != null;
   const canSubmit = title && activityId && !busy;
 
   async function submit() {
     setBusy(true);
     try {
       const payload = {
-        title, lot_id: lot ? Number(lot) : null,
+        title,
+        planting_id: plantingId ? Number(plantingId) : null,
+        // Omit lot when a planting supplies it; the server derives it.
+        lot_id: lockedLot ? undefined : (lot ? Number(lot) : null),
         due_date: due ? `${due}T00:00:00` : null,
         assignee_ids: assigneeIds,
         items: [{
@@ -358,7 +370,28 @@ function NewWorkOrderForm({ activities, products, assignees, onCancel, onCreated
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2"><label className={label}>Title</label>
             <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Compost application — rows 12–18" /></div>
-          <div><label className={label}>Lot ID</label><input className={input} value={lot} onChange={(e) => setLot(e.target.value)} type="number" /></div>
+          <div className="sm:col-span-2"><label className={label}>Planting (optional)</label>
+            <select className={input} value={plantingId} onChange={(e) => setPlantingId(e.target.value)}>
+              <option value="">No planting (legacy work order)</option>
+              {plantings.filter((p) => ["planned", "active"].includes(p.status)).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.planting_code} — {p.crop_common_name ?? p.crop_code}
+                  {p.variety_name ? ` / ${p.variety_name}` : ""}
+                  {p.lot_id != null ? ` (lot ${p.lot_id})` : ""}
+                </option>
+              ))}
+            </select>
+            {selectedPlanting && (
+              <p className="mt-1 text-xs text-ink-muted">
+                Crop: {selectedPlanting.crop_common_name ?? selectedPlanting.crop_code}
+                {selectedPlanting.variety_name ? ` · Variety: ${selectedPlanting.variety_name}` : ""}
+                {lockedLot ? " · Lot is set by the planting" : ""}
+              </p>
+            )}
+          </div>
+          <div><label className={label}>Lot ID</label>
+            <input className={input} value={lockedLot ? String(selectedPlanting?.lot_id) : lot}
+              onChange={(e) => setLot(e.target.value)} type="number" disabled={lockedLot} /></div>
           <div><label className={label}>Due date</label><input className={input} value={due} onChange={(e) => setDue(e.target.value)} type="date" /></div>
           <div><label className={label}>Activity</label>
             <select className={input} value={activityId} onChange={(e) => setActivityId(e.target.value)}>

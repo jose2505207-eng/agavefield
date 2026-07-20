@@ -1,7 +1,7 @@
 import { DEMO_DASHBOARD, DEMO_WORK_ORDERS } from "./demo";
 import type {
-  DashboardData, DashboardResult, WeatherStatus, WorkOrderStatus,
-  WorkOrderSummary, WorkOrdersResult,
+  Crop, CropVariety, DashboardData, DashboardResult, Lot, Planting,
+  WeatherStatus, WorkOrderStatus, WorkOrderSummary, WorkOrdersResult,
 } from "./types";
 
 // All calls go through the same-origin Next.js proxy (/proxy/...), which forwards
@@ -228,6 +228,25 @@ export async function getWorkOrders(isDemo: boolean): Promise<WorkOrdersResult> 
 }
 
 export const listWorkOrders = () => apiGet("/api/work-orders");
+
+// ---- Multi-crop layer (crops, varieties, plantings) ----
+export const listCrops = (): Promise<Crop[]> => apiGet("/api/crops?include_inactive=false");
+export const createCrop = (body: {
+  code: string; common_name: string; scientific_name?: string;
+  description?: string; default_tracking_level?: string;
+}): Promise<Crop> => apiSend("POST", "/api/crops", body);
+export const listVarieties = (cropId: number): Promise<CropVariety[]> =>
+  apiGet(`/api/crops/${cropId}/varieties?include_inactive=false`);
+export const createVariety = (cropId: number, body: { code: string; name: string; description?: string }) =>
+  apiSend("POST", `/api/crops/${cropId}/varieties`, body);
+export const listPlantings = (): Promise<Planting[]> => apiGet("/api/plantings");
+export const createPlanting = (body: {
+  crop_id: number; variety_id?: number | null; lot_id?: number | null;
+  farm_id?: number | null; season_id?: number | null; planted_at?: string | null;
+  status?: string; notes?: string;
+}): Promise<Planting> => apiSend("POST", "/api/plantings", body);
+export const listLots = (): Promise<Lot[]> => apiGet("/lots");
+
 export const listProducts = () => apiGet("/api/products?include_inactive=false");
 export const listActivities = () => apiGet("/api/activities?include_inactive=false");
 export const listAssignees = () => apiGet("/api/assignees?include_inactive=false");

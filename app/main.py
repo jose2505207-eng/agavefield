@@ -19,6 +19,7 @@ from app.api import (
     carbon_routes,
     catalog_routes,
     completion_routes,
+    crop_routes,
     execution_routes,
     ops_photo_routes,
     org_routes,
@@ -33,6 +34,7 @@ from app.api import (
     module_v1,
     observation_routes,
     passport_routes,
+    planting_routes,
     report_routes,
     sync_v1,
     task_routes,
@@ -256,6 +258,9 @@ app.include_router(map_routes.router, dependencies=_tenant)
 # Operations / traceability layer.
 app.include_router(assignee_routes.router, dependencies=_tenant)
 app.include_router(catalog_routes.router, dependencies=_tenant)
+# Multi-crop layer: crop identity + planting/crop-cycle context.
+app.include_router(crop_routes.router, dependencies=_tenant)
+app.include_router(planting_routes.router, dependencies=_tenant)
 app.include_router(season_routes.router, dependencies=_tenant)
 app.include_router(audit_routes.router, dependencies=_tenant)
 app.include_router(work_order_routes.router, dependencies=_tenant)

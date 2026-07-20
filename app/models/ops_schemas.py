@@ -269,6 +269,9 @@ class WorkOrderCreate(BaseModel):
     zone_id: Optional[int] = None
     agave_passport_id: Optional[int] = None
     season_id: Optional[int] = None
+    # Multi-crop context (optional). When set, missing lot/field/season are
+    # derived from the planting and conflicting ones are rejected.
+    planting_id: Optional[int] = None
     planned_start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
     assigned_to_id: Optional[int] = None
@@ -293,6 +296,7 @@ class WorkOrderUpdate(BaseModel):
     assigned_to_id: Optional[int] = None
     assigned_to_email: Optional[str] = None
     assignee_ids: Optional[list[int]] = None
+    planting_id: Optional[int] = None
     status: Optional[str] = None
 
 
@@ -314,6 +318,7 @@ class WorkOrderRead(BaseModel):
     zone_id: Optional[int] = None
     agave_passport_id: Optional[int] = None
     season_id: Optional[int] = None
+    planting_id: Optional[int] = None
     planned_start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
     assigned_to_id: Optional[int] = None
