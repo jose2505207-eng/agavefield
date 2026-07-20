@@ -341,6 +341,8 @@ _NAV_CATALOGUE = [
      "any": ["can_review_work_orders", "can_view_reports"]},
     {"key": "review", "label": "Review Queue", "href": "/review",
      "any": ["can_review_work_orders"]},
+    {"key": "outcomes", "label": "Outcomes & Learning", "href": "/outcomes",
+     "any": ["can_review_work_orders", "can_view_reports", "can_create_work_orders"]},
     {"key": "timeline", "label": "Evidence Timeline", "href": "/timeline",
      "any": ["can_view_reports", "can_view_labor_analytics"]},
     {"key": "carbon", "label": "Carbon & Traceability", "href": "/carbon",

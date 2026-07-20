@@ -133,3 +133,42 @@ export interface Planting {
   variety_code?: string | null;
   variety_name?: string | null;
 }
+
+// --- Field Outcomes & Learning (mirrors app/models/outcome_schemas.py) ---
+export interface OutcomeSpec {
+  id: number;
+  work_order_id: number;
+  metric: string;
+  unit?: string | null;
+  measurement_method?: string | null;
+  baseline_value?: number | null;
+  expected_value?: number | null;
+  acceptable_min?: number | null;
+  acceptable_max?: number | null;
+  follow_up_date?: string | null;
+  responsible_person?: string | null;
+  notes?: string | null;
+}
+
+export interface OutcomeObservation {
+  id: number;
+  outcome_spec_id: number;
+  work_order_id: number;
+  status: string;
+  is_overdue: boolean;
+  due_date?: string | null;
+  metric: string;
+  unit?: string | null;
+  baseline_value?: number | null;
+  expected_value?: number | null;
+  acceptable_min?: number | null;
+  acceptable_max?: number | null;
+  responsible_person?: string | null;
+  measured_value?: number | null;
+  measured_unit?: string | null;
+  measured_at?: string | null;
+  recorded_by?: string | null;
+  delta_vs_baseline?: number | null;
+  result?: string | null;
+  notes?: string | null;
+}

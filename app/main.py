@@ -33,6 +33,7 @@ from app.api import (
     map_routes,
     module_v1,
     observation_routes,
+    outcome_routes,
     passport_routes,
     planting_routes,
     report_routes,
@@ -261,6 +262,8 @@ app.include_router(catalog_routes.router, dependencies=_tenant)
 # Multi-crop layer: crop identity + planting/crop-cycle context.
 app.include_router(crop_routes.router, dependencies=_tenant)
 app.include_router(planting_routes.router, dependencies=_tenant)
+# Field Outcomes & Learning: WO outcome specs + follow-up measurements.
+app.include_router(outcome_routes.router, dependencies=_tenant)
 app.include_router(season_routes.router, dependencies=_tenant)
 app.include_router(audit_routes.router, dependencies=_tenant)
 app.include_router(work_order_routes.router, dependencies=_tenant)

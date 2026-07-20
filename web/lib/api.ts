@@ -1,7 +1,8 @@
 import { DEMO_DASHBOARD, DEMO_WORK_ORDERS } from "./demo";
 import type {
-  Crop, CropVariety, DashboardData, DashboardResult, Lot, Planting,
-  WeatherStatus, WorkOrderStatus, WorkOrderSummary, WorkOrdersResult,
+  Crop, CropVariety, DashboardData, DashboardResult, Lot, OutcomeObservation,
+  OutcomeSpec, Planting, WeatherStatus, WorkOrderStatus, WorkOrderSummary,
+  WorkOrdersResult,
 } from "./types";
 
 // All calls go through the same-origin Next.js proxy (/proxy/...), which forwards
@@ -246,6 +247,18 @@ export const createPlanting = (body: {
   status?: string; notes?: string;
 }): Promise<Planting> => apiSend("POST", "/api/plantings", body);
 export const listLots = (): Promise<Lot[]> => apiGet("/lots");
+
+// ---- Field Outcomes & Learning ----
+export const listOutcomes = (params = ""): Promise<OutcomeObservation[]> =>
+  apiGet(`/api/outcomes${params}`);
+export const recordOutcome = (
+  id: number,
+  body: { measured_value: number; measured_unit?: string; recorded_by?: string; notes?: string },
+): Promise<OutcomeObservation> => apiSend("POST", `/api/outcomes/${id}/record`, body);
+export const getOutcomeSpec = (workOrderId: number): Promise<OutcomeSpec> =>
+  apiGet(`/api/work-orders/${workOrderId}/outcome-spec`);
+export const createOutcomeSpec = (workOrderId: number, body: Partial<OutcomeSpec>) =>
+  apiSend("POST", `/api/work-orders/${workOrderId}/outcome-spec`, body);
 
 export const listProducts = () => apiGet("/api/products?include_inactive=false");
 export const listActivities = () => apiGet("/api/activities?include_inactive=false");

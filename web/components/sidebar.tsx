@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Leaf, LogOut, User, LayoutDashboard, ClipboardList, Tractor, Images, CalendarCheck,
   BookOpen, CheckSquare, Settings, Users2, Mail, ScrollText, BarChart3, MapPinned,
-  type LucideIcon,
+  Target, type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/auth";
@@ -18,6 +18,7 @@ const ICONS: Record<string, LucideIcon> = {
   "work-orders": ClipboardList,
   execution: Tractor,
   review: CheckSquare,
+  outcomes: Target,
   timeline: Images,
   carbon: Leaf,
   analytics: BarChart3,

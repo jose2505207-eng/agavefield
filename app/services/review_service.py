@@ -142,12 +142,26 @@ def _decide(
 
 def approve(db, execution_id, *, organization_id: int, reviewer_name=None, reviewer_id=None,
             reviewer_notes=None, changed_by=None, changed_by_user_id=None):
-    return _decide(db, execution_id, organization_id=organization_id,
-                   review_status="approved", compliance_status="compliant",
-                   item_status="approved", timeline_event="activity_approved",
-                   timeline_title="Activity approved", reviewer_name=reviewer_name,
-                   reviewer_id=reviewer_id, reviewer_notes=reviewer_notes,
-                   changed_by=changed_by, changed_by_user_id=changed_by_user_id)
+    result = _decide(db, execution_id, organization_id=organization_id,
+                     review_status="approved", compliance_status="compliant",
+                     item_status="approved", timeline_event="activity_approved",
+                     timeline_title="Activity approved", reviewer_name=reviewer_name,
+                     reviewer_id=reviewer_id, reviewer_notes=reviewer_notes,
+                     changed_by=changed_by, changed_by_user_id=changed_by_user_id)
+    # Field Outcomes & Learning: approving the work schedules its follow-up
+    # measurement (idempotent; a no-op when the work order has no outcome spec).
+    if result:
+        from app.services import outcome_service
+
+        er = _get_execution(db, execution_id, organization_id=organization_id)
+        if er:
+            obs = outcome_service.ensure_observation_for_work_order(
+                db, er.work_order_id, organization_id=organization_id,
+                actor=changed_by or reviewer_name,
+            )
+            if obs is not None:
+                result["outcome_observation_id"] = obs.id
+    return result
 
 
 def reject(db, execution_id, *, organization_id: int, reviewer_name=None, reviewer_id=None,

@@ -27,6 +27,7 @@ from app.models import database as _models  # noqa: E402,F401
 from app.models import crops as _crops  # noqa: E402,F401
 from app.models import integration as _integration  # noqa: E402,F401
 from app.models import operations as _ops  # noqa: E402,F401
+from app.models import outcomes as _outcomes  # noqa: E402,F401
 
 
 @pytest.fixture(autouse=True)

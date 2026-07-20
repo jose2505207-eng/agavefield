@@ -7,6 +7,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from app.models.outcome_schemas import OutcomeSpecCreate
+
 
 # --------------------------------------------------------------------------- #
 # Enums (controlled vocabularies)
@@ -286,6 +288,9 @@ class WorkOrderCreate(BaseModel):
     weather_capture_required: bool = True
     review_required: bool = True
     items: list[WorkOrderItemCreate] = Field(default_factory=list)
+    # Optional Field Outcomes & Learning spec: what to measure after the work,
+    # the baseline, expected result, acceptable range, follow-up date, verifier.
+    outcome: Optional["OutcomeSpecCreate"] = None
 
 
 class WorkOrderUpdate(BaseModel):

@@ -43,6 +43,7 @@ def init_db() -> None:
     from app.models import operations as _ops  # noqa: F401  (register ops mappers)
     from app.models import integration as _integration  # noqa: F401  (register module tables)
     from app.models import crops as _crops  # noqa: F401  (register crop/planting tables)
+    from app.models import outcomes as _outcomes  # noqa: F401  (register outcome tables)
 
     Base.metadata.create_all(bind=engine)
     logger.info("Database tables ensured at %s", settings.database_url.split("@")[-1])

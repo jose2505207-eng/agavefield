@@ -239,6 +239,7 @@ def create_work_order(
     validate_planting: bool = True,
 ) -> WorkOrder:
     assignee_ids = data.pop("assignee_ids", None)
+    outcome_data = data.pop("outcome", None)  # optional Field Outcomes spec
     data.pop("organization_id", None)  # never trust client-supplied org
     if validate_planting:
         _apply_planting_context(db, data, organization_id=organization_id)
@@ -265,6 +266,13 @@ def create_work_order(
         db.add(item)
     db.flush()
 
+    if outcome_data:
+        from app.services import outcome_service
+
+        outcome_service.create_spec(
+            db, wo.id, dict(outcome_data), organization_id=organization_id,
+            actor=actor, actor_user_id=actor_user_id,
+        )
     audit_service.log(db, entity_type="work_order", entity_id=wo.id, action="create",
                       new_values={"code": wo.work_order_code, "title": wo.title,
                                   "items": len(items)},

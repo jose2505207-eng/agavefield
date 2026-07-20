@@ -91,6 +91,20 @@ have many plantings (rotation / intercropping). Legacy agave tables
 Deferred: generic `ManagementUnit`, crop activity packs, generalizing the
 observation layer, crop-specific AI, rebranding.
 
+## Field Outcomes & Learning layer
+Makes work orders measurable: an optional `WorkOrderOutcomeSpec` (baseline,
+expected, metric/unit, method, acceptable range, follow-up date, verifier) per
+work order; approving the work auto-creates an idempotent `OutcomeObservation`
+(snapshotting the spec) as the follow-up; the agronomist records the measured
+value and the service compares it to baseline (delta) + range (met/not_met/
+inconclusive). Overdue is derived at read time (serverless-safe). Services:
+`outcome_service.py`; routes `/api/work-orders/{id}/outcome-spec` +
+`/api/outcomes*` (define = `can_create_work_orders`, record =
+`can_review_work_orders`); auto-create hooks `review_service.approve`. Migration
+head: **`c8e1f2a3b4d5`**. Spec: `docs/architecture/field-outcomes.md`. Deferred:
+operational-economics cost/labor snapshots on executions, offline outcome
+capture via /sync/v1, human-reviewed field intelligence.
+
 ## Module boundary (two subsystems)
 This app hosts **two overlapping domains on one DB/app**. Know which you're in
 before extending. Full definition: `docs/wiki/data-flow.md`.
