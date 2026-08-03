@@ -278,8 +278,7 @@ def create_work_order(
                                   "items": len(items)},
                       organization_id=organization_id, changed_by=actor,
                       changed_by_user_id=actor_user_id)
-    if wo.field_id or wo.lot_id:
-        _timeline(db, wo, "work_order_created", f"Work order {wo.work_order_code} created", actor)
+    _timeline(db, wo, "work_order_created", f"Work order {wo.work_order_code} created", actor)
     db.flush()
     logger.info("Created work order %s with %d item(s)", wo.work_order_code, len(items))
     return wo
@@ -618,8 +617,9 @@ def find_by_token(db: Session, raw_token: str) -> Optional[WorkOrder]:
 
 
 def _timeline(db: Session, wo: WorkOrder, event_type: str, title: str, actor: Optional[str]) -> None:
-    entity_type = "lot" if wo.lot_id else "field"
-    entity_id = wo.lot_id or wo.field_id
+    from app.services import timeline_service
+
+    entity_type, entity_id = timeline_service.entity_for_work_order(wo)
     if not entity_id:
         return
     db.add(TimelineEvent(

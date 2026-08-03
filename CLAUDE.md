@@ -148,6 +148,17 @@ mobile-first task UI, audit logs, clean provider abstractions (email/storage/wea
   Never recompute historical records when catalog factors change.
 - Catalog records tied to history are **deactivated, never hard-deleted**.
 - Corrections create **revision history**; never overwrite a submitted `ExecutionRecord`.
+- `TimelineEvent.entity_type` is `lot | field | zone | work_order`. Pick it via
+  `timeline_service.entity_for_work_order(wo)` (lot → field → work order) —
+  never skip the write because a work order has no lot/field, or the
+  append-only record silently loses events.
+- Reviewer decisions must propagate to the parent `WorkOrder.status`
+  (`review_service._sync_work_order_status`): all items approved → `completed`,
+  any correction → `in_progress`. Lists and dashboards read `WorkOrder.status`,
+  not item/execution status.
+- A member's stored permission booleans are authoritative and may legitimately
+  diverge from the role template (invites can grant extras). Never infer
+  permissions from the role string; surface divergence in the UI.
 
 ## Audit / traceability principles (FDA-style, NOT certified)
 - Do not claim official FDA compliance. Implement the principles: controlled records,

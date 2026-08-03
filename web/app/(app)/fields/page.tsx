@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Sprout, Plus, Leaf, MapPinned } from "lucide-react";
+import { Sprout, Plus, Leaf, MapPinned, Map } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/empty-state";
 import { DemoBadge } from "@/components/demo-badge";
 import {
-  listCrops, createCrop, listPlantings, createPlanting, listLots,
+  listCrops, createCrop, listPlantings, createPlanting, listLots, createLot,
 } from "@/lib/api";
 import type { Crop, Lot, Planting } from "@/lib/types";
 import { useAuth } from "@/lib/auth";
@@ -28,6 +28,7 @@ export default function FieldsPage() {
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [showCrop, setShowCrop] = useState(false);
+  const [showLot, setShowLot] = useState(false);
   const [showPlanting, setShowPlanting] = useState(false);
 
   async function load() {
@@ -56,6 +57,15 @@ export default function FieldsPage() {
   const lotLabel = (id?: number | null) =>
     id == null ? "—" : lots.find((l) => l.id === id)?.lot_code ?? `Lot ${id}`;
 
+  // A planting needs both a crop and a lot. Name whichever is missing.
+  const plantingBlocker =
+    crops === null ? "Loading crop setup…"
+      : crops.length === 0 && lots.length === 0
+        ? "Add at least one crop and one lot before creating a planting."
+        : crops.length === 0 ? "Add a crop first — a planting ties a crop to a lot."
+          : lots.length === 0 ? "Add a lot first — a planting ties a crop to a lot."
+            : null;
+
   return (
     <>
       <PageHeader
@@ -64,11 +74,15 @@ export default function FieldsPage() {
         actions={
           canManage && !isDemo ? (
             <>
-              <Button variant="ghost" onClick={() => { setShowCrop((v) => !v); setShowPlanting(false); }}>
+              <Button variant="ghost" onClick={() => { setShowCrop((v) => !v); setShowLot(false); setShowPlanting(false); }}>
                 <Leaf className="mr-1.5 h-4 w-4" /> New crop
               </Button>
-              <Button onClick={() => { setShowPlanting((v) => !v); setShowCrop(false); }}
-                disabled={(crops?.length ?? 0) === 0 || lots.length === 0}>
+              <Button variant="ghost" onClick={() => { setShowLot((v) => !v); setShowCrop(false); setShowPlanting(false); }}>
+                <Map className="mr-1.5 h-4 w-4" /> New lot
+              </Button>
+              <Button onClick={() => { setShowPlanting((v) => !v); setShowCrop(false); setShowLot(false); }}
+                disabled={plantingBlocker !== null}
+                title={plantingBlocker ?? "Tie a crop to a lot for one crop cycle"}>
                 <Plus className="mr-1.5 h-4 w-4" /> New planting
               </Button>
             </>
@@ -76,6 +90,11 @@ export default function FieldsPage() {
         }
       />
       {isDemo && <DemoBadge />}
+
+      {/* A disabled button with no explanation reads as a dead control. */}
+      {canManage && !isDemo && plantingBlocker && (
+        <p className="mb-4 rounded-xl bg-[#FBEFD9] p-3 text-sm text-warn">{plantingBlocker}</p>
+      )}
 
       {msg && (
         <div className={`mb-4 rounded-xl p-3 text-sm ${msg.ok ? "bg-[#E8F3E8] text-ok" : "bg-[#FBE9E9] text-danger"}`}>
@@ -88,6 +107,13 @@ export default function FieldsPage() {
         <NewCropForm
           onCancel={() => setShowCrop(false)}
           onCreated={(name) => { setShowCrop(false); setMsg({ text: `Crop "${name}" created.`, ok: true }); load(); }}
+          onError={(t) => setMsg({ text: t, ok: false })}
+        />
+      )}
+      {showLot && (
+        <NewLotForm
+          onCancel={() => setShowLot(false)}
+          onCreated={(code) => { setShowLot(false); setMsg({ text: `Lot ${code} created.`, ok: true }); load(); }}
           onError={(t) => setMsg({ text: t, ok: false })}
         />
       )}
@@ -122,6 +148,34 @@ export default function FieldsPage() {
               </div>
               {c.scientific_name && <p className="mt-1 text-xs italic text-ink-muted">{c.scientific_name}</p>}
               <p className="mt-1 text-xs text-ink-soft">Tracking: {c.default_tracking_level}</p>
+            </CardContent></Card>
+          ))}
+        </div>
+      )}
+
+      {/* Lots — the physical units a planting attaches to. */}
+      <h2 className="mb-2 text-sm font-semibold text-ink">Lots</h2>
+      {crops === null ? (
+        <p className="mb-6 text-sm text-ink-muted">Loading…</p>
+      ) : lots.length === 0 ? (
+        <Card className="mb-6"><CardContent className="py-6">
+          <p className="text-sm text-ink-muted">
+            {isDemo ? "Lot data is not available in the demo."
+              : "No lots yet. A lot is the physical unit work orders and plantings attach to."}
+          </p>
+        </CardContent></Card>
+      ) : (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {lots.map((l) => (
+            <Card key={l.id}><CardContent className="py-4">
+              <div className="flex items-center gap-2">
+                <MapPinned className="h-4 w-4 text-agave" />
+                <span className="font-medium text-ink">{l.lot_code}</span>
+                {l.crop_type && <Badge>{l.crop_type}</Badge>}
+              </div>
+              <p className="mt-1 text-xs text-ink-soft">
+                {plantings.filter((p) => p.lot_id === l.id).length} planting(s)
+              </p>
             </CardContent></Card>
           ))}
         </div>
@@ -204,8 +258,54 @@ function NewCropForm({ onCancel, onCreated, onError }: {
           </select></div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button variant="ghost" onClick={onCancel}>Discard</Button>
         <Button disabled={!code.trim() || !commonName.trim() || busy} onClick={submit}>{busy ? "Saving…" : "Create crop"}</Button>
+      </div>
+    </CardContent></Card>
+  );
+}
+
+// Lots had no creation surface anywhere in the admin UI, which is what made
+// "New planting" (and the work-order lot picker) permanently unusable.
+function NewLotForm({ onCancel, onCreated, onError }: {
+  onCancel: () => void; onCreated: (code: string) => void; onError: (t: string) => void;
+}) {
+  const [lotCode, setLotCode] = useState("");
+  const [cropType, setCropType] = useState("agave_azul");
+  const [ageMonths, setAgeMonths] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      const r = await createLot({
+        lot_code: lotCode.trim(),
+        crop_type: cropType.trim() || "agave_azul",
+        estimated_age_months: ageMonths ? Number(ageMonths) : null,
+        notes: notes.trim() || undefined,
+      });
+      onCreated(r.lot_code);
+    } catch (e: any) { onError(e.message); } finally { setBusy(false); }
+  }
+
+  return (
+    <Card className="mb-5"><CardContent className="py-5">
+      <p className="mb-4 text-sm font-medium text-ink">New lot</p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div><label className={label}>Lot code</label>
+          <input className={input} value={lotCode} onChange={(e) => setLotCode(e.target.value)} placeholder="e.g. LOT-01" /></div>
+        <div><label className={label}>Crop type (legacy label)</label>
+          <input className={input} value={cropType} onChange={(e) => setCropType(e.target.value)} placeholder="agave_azul" /></div>
+        <div><label className={label}>Estimated age (months, optional)</label>
+          <input className={input} type="number" min="0" value={ageMonths} onChange={(e) => setAgeMonths(e.target.value)} /></div>
+        <div><label className={label}>Notes (optional)</label>
+          <input className={input} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+      </div>
+      <div className="mt-4 flex items-center justify-end gap-2">
+        {!lotCode.trim() && <p className="mr-auto text-xs text-warn">Still needed: a lot code.</p>}
+        <Button variant="ghost" onClick={onCancel}>Discard</Button>
+        <Button disabled={!lotCode.trim() || busy} onClick={submit}>{busy ? "Saving…" : "Create lot"}</Button>
       </div>
     </CardContent></Card>
   );
@@ -257,7 +357,7 @@ function NewPlantingForm({ crops, lots, onCancel, onCreated, onError }: {
           <input className={input} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
-        <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button variant="ghost" onClick={onCancel}>Discard</Button>
         <Button disabled={!cropId || busy} onClick={submit}>{busy ? "Saving…" : "Create planting"}</Button>
       </div>
     </CardContent></Card>

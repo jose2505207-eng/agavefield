@@ -33,8 +33,13 @@ export default function ReviewPage() {
 
   async function act(id: number, action: "approve" | "reject" | "request-correction") {
     try {
-      await reviewAction(id, action, { reviewer_name: "dashboard", reviewer_notes: notes[id] || null });
-      setMsg({ text: `Execution #${id}: ${action.replace("-", " ")} recorded`, ok: true });
+      const r = await reviewAction(id, action, { reviewer_name: "dashboard", reviewer_notes: notes[id] || null });
+      // The backend now propagates the decision to the parent work order; echo
+      // that so the reviewer knows the order itself moved, not just the record.
+      const moved = r?.work_order_status
+        ? ` — work order marked ${String(r.work_order_status).replace("_", " ")}`
+        : "";
+      setMsg({ text: `Execution #${id}: ${action.replace("-", " ")} recorded${moved}`, ok: true });
       load();
     } catch (e: any) { setMsg({ text: e.message, ok: false }); }
   }
@@ -64,11 +69,14 @@ export default function ReviewPage() {
               <CardContent className="py-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-ink-muted">Execution #{e.id}</span>
+                    {/* Show the formatted code used everywhere else, not the raw pk. */}
+                    <span className="font-mono text-xs text-ink">
+                      {e.work_order_code ?? `WO #${e.work_order_id}`}
+                    </span>
                     <Badge variant={e.compliance_status === "needs_correction" ? "warn" : "info"}>
                       {String(e.compliance_status).replace("_", " ")}
                     </Badge>
-                    <span className="text-xs text-ink-muted">WO {e.work_order_id}</span>
+                    <span className="font-mono text-xs text-ink-muted">Execution #{e.id}</span>
                   </div>
                   <div className="flex items-center gap-3 text-xs text-ink-muted">
                     <span className="inline-flex items-center gap-1"><Leaf className="h-3.5 w-3.5 text-agave" />{kg(e.actual_carbon_kgco2e)} kgCO₂e ({e.carbon_calculation_status})</span>

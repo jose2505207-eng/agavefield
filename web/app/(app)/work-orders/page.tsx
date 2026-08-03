@@ -10,9 +10,9 @@ import { EmptyState } from "@/components/empty-state";
 import { DemoBadge } from "@/components/demo-badge";
 import {
   getWorkOrders, listActivities, listAssignees, listProducts, createWorkOrder, sendWorkOrder,
-  updateWorkOrder, cancelWorkOrder, generateWorkOrderLink, listPlantings,
+  updateWorkOrder, cancelWorkOrder, generateWorkOrderLink, listPlantings, listLots,
 } from "@/lib/api";
-import type { Planting } from "@/lib/types";
+import type { Lot, Planting } from "@/lib/types";
 import { useAuth } from "@/lib/auth";
 import { DEMO_WORK_ORDERS } from "@/lib/demo";
 
@@ -29,8 +29,10 @@ export default function WorkOrdersPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [assignees, setAssignees] = useState<any[]>([]);
   const [plantings, setPlantings] = useState<Planting[]>([]);
+  const [lots, setLots] = useState<Lot[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
+  const [cancelling, setCancelling] = useState<any | null>(null);
   const [linkFor, setLinkFor] = useState<{ id: number; link: string } | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -42,16 +44,19 @@ export default function WorkOrdersPage() {
       setProducts([]);
       setAssignees([]);
       setPlantings([]);
+      setLots([]);
       return;
     }
     try {
-      const [wo, acts, prods, asg, plts] = await Promise.all([
-        getWorkOrders(false), listActivities(), listProducts(), listAssignees(), listPlantings(),
+      const [wo, acts, prods, asg, plts, lts] = await Promise.all([
+        getWorkOrders(false), listActivities(), listProducts(), listAssignees(),
+        listPlantings(), listLots(),
       ]);
       setActivities(Array.isArray(acts) ? acts : []);
       setProducts(Array.isArray(prods) ? prods : []);
       setAssignees(Array.isArray(asg) ? asg : []);
       setPlantings(Array.isArray(plts) ? plts : []);
+      setLots(Array.isArray(lts) ? lts : []);
       setRows(wo.data);
     } catch {
       setRows([]);
@@ -84,23 +89,33 @@ export default function WorkOrdersPage() {
     } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
   }
 
-  async function onCancel(id: number) {
-    if (!window.confirm("Cancel this work order? Any shared completion link will stop working.")) return;
-    setBusyId(id);
+  // Cancelling is one-way and kills the worker's live link, so it goes through
+  // an explicit in-app confirmation step (a native confirm() can be suppressed
+  // by the browser after the first dialog, which made this look instant).
+  async function onCancelConfirmed(wo: any) {
+    setCancelling(null);
+    setBusyId(wo.id);
     try {
-      await cancelWorkOrder(id);
-      setMsg({ text: "Work order cancelled", ok: true });
-      if (linkFor?.id === id) setLinkFor(null);
+      await cancelWorkOrder(wo.id);
+      setMsg({ text: `${wo.work_order_code} cancelled`, ok: true });
+      if (linkFor?.id === wo.id) setLinkFor(null);
       load();
     } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
   }
 
-  async function onGetLink(id: number) {
+  async function onGetLink(id: number, status: string) {
     setBusyId(id);
     try {
       const r = await generateWorkOrderLink(id);
       setLinkFor({ id, link: r.link });
-      setMsg({ text: "Shareable link ready — copy it below", ok: true });
+      // Minting a link is the same status transition as Send — say so, rather
+      // than letting the order quietly flip to "Sent" with no explanation.
+      setMsg({
+        text: status === "draft"
+          ? "Shareable link ready — copy it below. The order is now marked Sent."
+          : "Fresh link ready — copy it below. Any previous link has stopped working.",
+        ok: true,
+      });
       load();
     } catch (e: any) { setMsg({ text: e.message, ok: false }); } finally { setBusyId(null); }
   }
@@ -124,12 +139,21 @@ export default function WorkOrdersPage() {
         </div>
       )}
 
+      {cancelling && (
+        <ConfirmCancelDialog
+          wo={cancelling}
+          onDismiss={() => setCancelling(null)}
+          onConfirm={() => onCancelConfirmed(cancelling)}
+        />
+      )}
+
       {showForm && (
         <NewWorkOrderForm
           activities={activities}
           products={products}
           assignees={assignees}
           plantings={plantings}
+          lots={lots}
           onCancel={() => setShowForm(false)}
           onCreated={(code) => { setShowForm(false); setMsg({ text: `Created ${code}`, ok: true }); load(); }}
           onError={(t) => setMsg({ text: t, ok: false })}
@@ -140,6 +164,7 @@ export default function WorkOrdersPage() {
         <EditWorkOrderForm
           wo={editing}
           assignees={assignees}
+          lots={lots}
           onCancel={() => setEditing(null)}
           onSaved={() => { setEditing(null); setMsg({ text: "Work order updated", ok: true }); load(); }}
           onError={(t) => setMsg({ text: t, ok: false })}
@@ -163,7 +188,12 @@ export default function WorkOrdersPage() {
                     </div>
                     <p className="mt-1 truncate text-sm font-medium text-ink">{w.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
-                      {w.lot_id && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />Lot {w.lot_id}</span>}
+                      {w.lot_id && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3.5 w-3.5" />
+                          {lots.find((l) => l.id === w.lot_id)?.lot_code ?? `Lot ${w.lot_id}`}
+                        </span>
+                      )}
                       {w.due_date && <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" />{String(w.due_date).slice(0, 10)}</span>}
                       {(w.assignees?.length ? w.assignees : (w.assigned_to_email ? [{ email: w.assigned_to_email }] : [])).map((a: any, i: number) => (
                         <span key={i} className="inline-flex items-center gap-1"><User className="h-3.5 w-3.5" />{a.full_name || a.email}</span>
@@ -177,16 +207,24 @@ export default function WorkOrdersPage() {
                           <Pencil className="h-4 w-4" /> Edit
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" disabled={isDemo || busyId === w.id} onClick={() => onGetLink(w.id)}>
+                      <Button
+                        variant="ghost" size="sm" disabled={isDemo || busyId === w.id}
+                        title="Mint a shareable completion link (WhatsApp, QR, printed). Marks the order Sent — same transition as Send, without the email."
+                        onClick={() => onGetLink(w.id, w.status)}
+                      >
                         <Link2 className="h-4 w-4" /> {busyId === w.id ? "…" : "Get link"}
                       </Button>
                       {w.status !== "in_progress" && (
-                        <Button variant="secondary" size="sm" disabled={isDemo || busyId === w.id} onClick={() => onSend(w.id)}>
-                          <Send className="h-4 w-4" /> Send
+                        <Button
+                          variant="secondary" size="sm" disabled={isDemo || busyId === w.id}
+                          title="Email the completion link to every assignee. Marks the order Sent."
+                          onClick={() => onSend(w.id)}
+                        >
+                          <Send className="h-4 w-4" /> Send by email
                         </Button>
                       )}
                       {CANCELLABLE.includes(w.status) && (
-                        <Button variant="ghost" size="sm" className="text-danger" disabled={isDemo || busyId === w.id} onClick={() => onCancel(w.id)}>
+                        <Button variant="ghost" size="sm" className="text-danger" disabled={isDemo || busyId === w.id} onClick={() => setCancelling(w)}>
                           <XCircle className="h-4 w-4" /> Cancel
                         </Button>
                       )}
@@ -200,6 +238,57 @@ export default function WorkOrdersPage() {
         </div>
       )}
     </>
+  );
+}
+
+function ConfirmCancelDialog({ wo, onDismiss, onConfirm }: {
+  wo: any; onDismiss: () => void; onConfirm: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-ink/40" onClick={onDismiss} />
+      <div className="relative z-10 w-full max-w-md rounded-2xl border border-line bg-white p-5 shadow-lift">
+        <h3 className="text-sm font-semibold text-ink">Cancel {wo.work_order_code}?</h3>
+        <p className="mt-2 text-sm text-ink-soft">{wo.title}</p>
+        <ul className="mt-3 space-y-1 text-xs text-ink-muted">
+          <li>• Cancelling can&apos;t be undone — the order stays in the record as cancelled.</li>
+          <li>• Any completion link already shared with the field stops working immediately.</li>
+        </ul>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="ghost" onClick={onDismiss}>Keep it open</Button>
+          <Button variant="secondary" className="text-danger" onClick={onConfirm}>
+            <XCircle className="h-4 w-4" /> Cancel work order
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Lot is a foreign key, not free text: this used to be a number input, so a
+// real lot code like "LOT-01" was silently mangled to "-01" and then dropped
+// server-side as a nonexistent id. Pick from the org's lots instead.
+function LotSelect({ lots, value, onChange, disabled, className }: {
+  lots: Lot[]; value: string; onChange: (v: string) => void;
+  disabled?: boolean; className: string;
+}) {
+  if (lots.length === 0) {
+    return (
+      <p className="rounded-xl bg-[#FBEFD9] p-3 text-xs text-warn">
+        No lots yet — create one in Fields &amp; Crops, then pick it here.
+      </p>
+    );
+  }
+  return (
+    <select className={className} value={value} disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}>
+      <option value="">No lot</option>
+      {lots.map((l) => (
+        <option key={l.id} value={l.id}>
+          {l.lot_code}{l.crop_type ? ` — ${l.crop_type}` : ""}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -253,8 +342,8 @@ function ShareableLink({ link }: { link: string }) {
   );
 }
 
-function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
-  wo: any; assignees: any[];
+function EditWorkOrderForm({ wo, assignees, lots, onCancel, onSaved, onError }: {
+  wo: any; assignees: any[]; lots: Lot[];
   onCancel: () => void; onSaved: () => void; onError: (t: string) => void;
 }) {
   const [title, setTitle] = useState(wo.title || "");
@@ -288,8 +377,8 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="sm:col-span-2"><label className={label}>Title</label>
             <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} /></div>
-          <div><label className={label}>Lot ID</label>
-            <input className={input} value={lot} onChange={(e) => setLot(e.target.value)} type="number" /></div>
+          <div><label className={label}>Lot</label>
+            <LotSelect className={input} lots={lots} value={lot} onChange={setLot} /></div>
           <div><label className={label}>Due date</label>
             <input className={input} value={due} onChange={(e) => setDue(e.target.value)} type="date" /></div>
           <div className="sm:col-span-2"><label className={label}>Assign to {assigneeIds.length > 0 && `(${assigneeIds.length})`}</label>
@@ -299,7 +388,9 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
           Checklist items and their locked carbon factors aren&apos;t editable — duplicate the order to change those.
         </p>
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+          {/* "Discard", not "Cancel" — cancelling is a destructive lifecycle
+              action on the order itself and lives in the row actions. */}
+          <Button variant="ghost" onClick={onCancel}>Discard</Button>
           <Button disabled={!title || busy} onClick={submit}>{busy ? "Saving…" : "Save changes"}</Button>
         </div>
       </CardContent>
@@ -307,8 +398,8 @@ function EditWorkOrderForm({ wo, assignees, onCancel, onSaved, onError }: {
   );
 }
 
-function NewWorkOrderForm({ activities, products, assignees, plantings, onCancel, onCreated, onError }: {
-  activities: any[]; products: any[]; assignees: any[]; plantings: Planting[];
+function NewWorkOrderForm({ activities, products, assignees, plantings, lots, onCancel, onCreated, onError }: {
+  activities: any[]; products: any[]; assignees: any[]; plantings: Planting[]; lots: Lot[];
   onCancel: () => void; onCreated: (code: string) => void; onError: (t: string) => void;
 }) {
   const [title, setTitle] = useState("");
@@ -329,7 +420,11 @@ function NewWorkOrderForm({ activities, products, assignees, plantings, onCancel
   const selectedPlanting = plantings.find((p) => String(p.id) === plantingId);
   // When a planting is chosen it owns the location — derive & lock the lot field.
   const lockedLot = selectedPlanting?.lot_id != null;
-  const canSubmit = title && activityId && !busy;
+  // Spell out what's still missing instead of leaving a dead disabled button.
+  const missing: string[] = [];
+  if (!title.trim()) missing.push("a title");
+  if (!activityId) missing.push(activities.length === 0 ? "an activity in the catalog" : "an activity");
+  const canSubmit = missing.length === 0 && !busy;
 
   async function submit() {
     setBusy(true);
@@ -389,9 +484,9 @@ function NewWorkOrderForm({ activities, products, assignees, plantings, onCancel
               </p>
             )}
           </div>
-          <div><label className={label}>Lot ID</label>
-            <input className={input} value={lockedLot ? String(selectedPlanting?.lot_id) : lot}
-              onChange={(e) => setLot(e.target.value)} type="number" disabled={lockedLot} /></div>
+          <div><label className={label}>Lot</label>
+            <LotSelect className={input} lots={lots} disabled={lockedLot}
+              value={lockedLot ? String(selectedPlanting?.lot_id) : lot} onChange={setLot} /></div>
           <div><label className={label}>Due date</label><input className={input} value={due} onChange={(e) => setDue(e.target.value)} type="date" /></div>
           <div><label className={label}>Activity</label>
             <select className={input} value={activityId} onChange={(e) => setActivityId(e.target.value)}>
@@ -430,8 +525,11 @@ function NewWorkOrderForm({ activities, products, assignees, plantings, onCancel
             {" "}locked as a snapshot on this work order at creation.
           </p>
         )}
-        <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel}>Cancel</Button>
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          {missing.length > 0 && (
+            <p className="mr-auto text-xs text-warn">Still needed: {missing.join(" and ")}.</p>
+          )}
+          <Button variant="ghost" onClick={onCancel}>Discard</Button>
           <Button disabled={!canSubmit} onClick={submit}>{busy ? "Creating…" : "Create work order"}</Button>
         </div>
       </CardContent>

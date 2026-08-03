@@ -64,6 +64,29 @@ def _jsonable(values: Optional[dict]) -> Optional[dict]:
     return out
 
 
+def recent(
+    db: Session,
+    *,
+    organization_id: int,
+    entity_type: Optional[str] = None,
+    action: Optional[str] = None,
+    limit: int = 200,
+) -> list[AuditLog]:
+    """Org-wide audit feed (newest first) powering the Audit Trail screen.
+
+    Strictly tenant-filtered: ``organization_id`` is required, so rows logged
+    without an org (legacy/system) are never exposed to a tenant caller.
+    """
+    stmt = select(AuditLog).where(AuditLog.organization_id == organization_id)
+    if entity_type:
+        stmt = stmt.where(AuditLog.entity_type == entity_type)
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+    return list(
+        db.execute(stmt.order_by(AuditLog.id.desc()).limit(limit)).scalars().all()
+    )
+
+
 def history(
     db: Session,
     entity_type: str,

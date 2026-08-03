@@ -30,13 +30,49 @@ const ICONS: Record<string, LucideIcon> = {
   settings: Settings,
 };
 
+// Neutral placeholder shown until the backend has resolved the real
+// organization + navigation. It must never state anything that could be wrong:
+// a hard navigation used to flash a two-item menu and a hardcoded location, so
+// the user saw an org name that wasn't theirs for a couple of seconds.
+function SidebarSkeleton() {
+  return (
+    <div className="flex h-full flex-col" aria-busy="true" aria-label="Loading navigation">
+      <div className="flex items-center gap-2.5 px-5 py-5">
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-agave text-white">
+          <Leaf className="h-5 w-5" />
+        </span>
+        <div className="space-y-1.5">
+          <p className="text-sm font-semibold text-ink">Agave Field</p>
+          <span className="block h-2.5 w-24 animate-pulse rounded bg-sand" />
+        </div>
+      </div>
+      <nav className="flex-1 space-y-1 px-3">
+        {Array.from({ length: 7 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-3 rounded-xl px-3 py-2.5">
+            <span className="h-[18px] w-[18px] shrink-0 animate-pulse rounded bg-sand" />
+            <span className="h-2.5 flex-1 animate-pulse rounded bg-sand" />
+          </div>
+        ))}
+      </nav>
+      <div className="mt-2 border-t border-line px-3 py-3">
+        <div className="flex items-center gap-2 px-2 py-1.5">
+          <span className="h-8 w-8 shrink-0 animate-pulse rounded-lg bg-sand" />
+          <span className="h-2.5 flex-1 animate-pulse rounded bg-sand" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const { user, isDemo, ctx, logout } = useAuth();
+  const { user, isDemo, ctx, loading, logout } = useAuth();
+
+  if (loading || (user && !ctx)) return <SidebarSkeleton />;
 
   // Permission-aware navigation: rendered from the backend-resolved config so
   // items only appear for roles/permissions that allow them. De-dupe by href so
-  // overlapping keys (e.g. carbon/analytics) don't render twice.
+  // overlapping keys don't render twice.
   const navItems = ctx?.dashboard?.nav ?? [
     { key: "dashboard", label: "Dashboard", href: "/" },
     { key: "settings", label: "Settings", href: "/settings" },
@@ -116,7 +152,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
             </button>
           </div>
         ) : (
-          <div className="px-2 py-1.5 text-[11px] text-ink-muted">Tequila · Jalisco</div>
+          <div className="px-2 py-1.5 text-[11px] text-ink-muted">Not signed in</div>
         )}
       </div>
     </div>

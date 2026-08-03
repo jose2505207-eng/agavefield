@@ -361,10 +361,25 @@ export default function CompletePage({ params }: { params: { token: string } }) 
                 </div>
               </div>
 
-              <label className={labelCls}>Note {it.requires_manual_note ? "(required)" : ""}</label>
+              {/* Deliberate design: the field worker can ALWAYS submit — a bad
+                  signal, a dead camera or a locked gate must never trap the
+                  record on the phone. Missing items are flagged (missing_note /
+                  missing_photos / missing_gps) and routed to a reviewer. The
+                  labels say "asked for", not "required", so the copy matches. */}
+              <label className={labelCls}>
+                Note {it.requires_manual_note ? "· asked for" : "· optional"}
+                {it.requires_manual_note && !s.note.trim() && (
+                  <span className="ml-1 font-normal text-warn">— missing, will be flagged for review</span>
+                )}
+              </label>
               <textarea className={inputCls} rows={2} value={s.note} onChange={(e) => patch(it.id, { note: e.target.value })} />
 
-              <label className={labelCls}>Photos {it.required_photo_count ? `(need ${it.required_photo_count})` : ""}</label>
+              <label className={labelCls}>
+                Photos {it.required_photo_count ? `· ${s.photos.length}/${it.required_photo_count} asked for` : "· optional"}
+                {Boolean(it.required_photo_count) && s.photos.length < it.required_photo_count && (
+                  <span className="ml-1 font-normal text-warn">— will be flagged for review</span>
+                )}
+              </label>
               <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-sand px-3 py-3 text-sm text-ink-soft">
                 <Camera className="h-4 w-4" /> Take / choose photo
                 <input type="file" accept="image/*" capture="environment" className="hidden"
@@ -392,7 +407,10 @@ export default function CompletePage({ params }: { params: { token: string } }) 
         <label className={labelCls}>Your name</label>
         <input className={inputCls} placeholder="Who completed this work?" value={who} onChange={(e) => setWho(e.target.value)} />
 
-        <p className="mt-4 text-center text-xs text-ink-muted">Photos are evidence. A reviewer will approve your submission.</p>
+        <p className="mt-4 text-center text-xs text-ink-muted">
+          Photos are evidence. A reviewer will approve your submission. You can send it even if
+          something is missing — anything left out is flagged so the reviewer can follow up.
+        </p>
       </main>
 
       {/* Sticky submit */}

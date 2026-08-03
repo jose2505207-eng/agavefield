@@ -26,6 +26,7 @@ from app.services import (
     carbon_service,
     event_outbox_service,
     ops_weather_service,
+    timeline_service,
     work_order_state,
 )
 
@@ -147,10 +148,11 @@ def submit_execution(db: Session, wo: WorkOrder, payload) -> dict:
                                       "compliance": compliance, "warnings": warnings},
                           organization_id=org_id, changed_by=payload.submitted_by_name,
                           changed_by_email=payload.submitted_by_email)
-        if wo.lot_id or wo.field_id:
+        _tl_entity_type, _tl_entity_id = timeline_service.entity_for_work_order(wo)
+        if _tl_entity_id:
             db.add(TimelineEvent(
-                entity_type="lot" if wo.lot_id else "field",
-                entity_id=wo.lot_id or wo.field_id,
+                entity_type=_tl_entity_type,
+                entity_id=_tl_entity_id,
                 organization_id=org_id,
                 event_type="activity_submitted",
                 title=f"Activity submitted ({wo.work_order_code})",

@@ -206,7 +206,11 @@ def test_context_reports_role_and_dashboard(db):
     assert ctx["permissions"]["can_view_labor_analytics"] is True
     assert ctx["permissions"]["can_manage_org_settings"] is False
     nav_keys = {n["key"] for n in ctx["dashboard"]["nav"]}
-    assert "analytics" in nav_keys and "members" not in nav_keys
+    assert "carbon" in nav_keys and "members" not in nav_keys
+    # One nav entry per route: "analytics" used to duplicate /carbon, so both
+    # highlighted at once and Labor Analytics only showed the Carbon placeholder.
+    hrefs = [n["href"] for n in ctx["dashboard"]["nav"]]
+    assert len(hrefs) == len(set(hrefs)), f"duplicate nav routes: {hrefs}"
 
 
 def test_legacy_admin_without_membership_keeps_full_access(db):
@@ -255,6 +259,38 @@ def test_admin_and_permitted_nonadmin_can_create_invites(db):
     assert r1.status_code == 201 and r1.json()["token"]
     r2 = c.post("/api/org/invitations", json={"invited_role": "worker"}, headers=_hdr(sup_tok))
     assert r2.status_code == 201 and r2.json()["token"]
+
+
+def test_invite_audit_records_permissions_elevated_beyond_the_role(db):
+    """An invite may grant beyond its role template (by design). The audit entry
+    must say so, or a member ends up more privileged than their role label
+    implies with nothing linking it back to the invite that did it.
+    """
+    from app.models.operations import AuditLog
+
+    org = _org(db)
+    admin = _user(db, "boss_elev", organization_id=org.id)
+    _member(db, org, admin, "admin")
+    c = _client()
+    r = c.post(
+        "/api/org/invitations",
+        json={"invited_role": "worker",
+              "permissions": {"can_review_work_orders": True, "can_manage_catalogs": True}},
+        headers=_hdr(_token(db, admin)),
+    )
+    assert r.status_code == 201
+    inv_id = r.json()["id"]
+
+    db.expire_all()
+    entry = db.query(AuditLog).filter(
+        AuditLog.entity_type == "invitation", AuditLog.entity_id == inv_id,
+        AuditLog.action == "invite_created",
+    ).one()
+    assert entry.new_values_json["elevated_beyond_role"] == [
+        "can_manage_catalogs", "can_review_work_orders",
+    ]
+    assert entry.new_values_json["permissions"]["can_review_work_orders"] is True
+    assert entry.new_values_json["permissions"]["can_export_data"] is False
 
 
 # --------------------------------------------------------------------------- #

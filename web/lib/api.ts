@@ -247,6 +247,26 @@ export const createPlanting = (body: {
   status?: string; notes?: string;
 }): Promise<Planting> => apiSend("POST", "/api/plantings", body);
 export const listLots = (): Promise<Lot[]> => apiGet("/lots");
+export const createLot = (body: {
+  lot_code: string; farm_id?: number | null; crop_type?: string;
+  estimated_age_months?: number | null; notes?: string;
+}): Promise<Lot> => apiSend("POST", "/lots", body);
+
+// ---- Audit trail (org-wide feed; requires export or org-settings rights) ----
+export type AuditEntry = {
+  id: number;
+  entity_type: string;
+  entity_id: number | null;
+  action: string;
+  changed_by: string | null;
+  changed_by_email: string | null;
+  timestamp: string | null;
+  old_values: Record<string, unknown> | null;
+  new_values: Record<string, unknown> | null;
+  reason: string | null;
+};
+export const listAudit = (limit = 200): Promise<AuditEntry[]> =>
+  apiGet(`/api/audit?limit=${limit}`);
 
 // ---- Field Outcomes & Learning ----
 export const listOutcomes = (params = ""): Promise<OutcomeObservation[]> =>

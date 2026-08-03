@@ -27,7 +27,7 @@ from app.models.operations import (
     WorkOrder,
     WorkOrderItem,
 )
-from app.services import audit_service
+from app.services import audit_service, timeline_service, work_order_state
 
 logger = logging.getLogger("agave.review")
 
@@ -59,29 +59,73 @@ def review_queue(
     # (possibly empty).
     if wo_ids is not None:
         stmt = stmt.where(ExecutionRecord.work_order_id.in_(wo_ids))
-    return list(
+    rows = list(
         db.execute(
             stmt.order_by(ExecutionRecord.submitted_at.desc()).limit(limit)
         )
         .scalars()
         .all()
     )
+    # Decorate with the parent's human-facing code (read-only, not persisted) so
+    # the queue can show "WO-2026-0002" instead of a raw pk.
+    codes: dict[int, Optional[str]] = {}
+    for er in rows:
+        if er.work_order_id not in codes:
+            wo = db.get(WorkOrder, er.work_order_id)
+            codes[er.work_order_id] = wo.work_order_code if wo else None
+        er.work_order_code = codes[er.work_order_id]
+    return rows
 
 
 def _timeline_for_execution(db: Session, er: ExecutionRecord, event_type: str, title: str,
                             reviewer: Optional[str]) -> None:
     wo = db.get(WorkOrder, er.work_order_id)
-    entity_id = (wo.lot_id or wo.field_id) if wo else None
+    entity_type, entity_id = timeline_service.entity_for_work_order(wo)
     if not entity_id:
         return
     db.add(TimelineEvent(
-        entity_type="lot" if (wo and wo.lot_id) else "field", entity_id=entity_id,
+        entity_type=entity_type, entity_id=entity_id,
         event_type=event_type, title=title, event_datetime=datetime.utcnow(),
         related_work_order_id=er.work_order_id, related_execution_record_id=er.id,
         related_activity_id=er.activity_id, carbon_kgco2e=er.actual_carbon_kgco2e,
         created_by=reviewer,
         organization_id=er.organization_id,
     ))
+
+
+# Reviewer decision on an item -> the parent work order's derived status. The
+# work order is only closed once EVERY item has been approved; any outstanding
+# correction reopens it so the worker's link flow can resubmit.
+def _sync_work_order_status(db: Session, er: ExecutionRecord, actor: Optional[str]) -> Optional[str]:
+    """Propagate item-level review outcomes onto the parent WorkOrder.
+
+    Without this the order stayed on ``submitted`` forever after approval, so
+    the work-order list and the dashboard's approved counter never moved.
+    Transitions go through the state machine (history row + sync_version bump)
+    and are skipped when the map disallows them, so an already-closed or
+    cancelled order is never re-opened.
+    """
+    wo = db.get(WorkOrder, er.work_order_id)
+    if wo is None:
+        return None
+    items = list(
+        db.execute(
+            select(WorkOrderItem).where(WorkOrderItem.work_order_id == wo.id)
+        ).scalars().all()
+    )
+    if not items:
+        return None
+    statuses = {i.status for i in items}
+    if statuses == {"approved"}:
+        target = "completed"
+    elif "needs_correction" in statuses:
+        target = "in_progress"  # reopened: the worker must resubmit
+    else:
+        return None  # still partly under review (or rejected) — leave as-is
+    if wo.status == target or not work_order_state.can_transition(wo.status, target):
+        return None
+    work_order_state.record(db, wo, target, actor=actor, source="standalone")
+    return target
 
 
 def _decide(
@@ -135,9 +179,13 @@ def _decide(
                       reason=reviewer_notes)
     if timeline_event:
         _timeline_for_execution(db, er, timeline_event, timeline_title, reviewer_name)
+    # The reviewer's decision must reach the work order itself, not just the
+    # execution record — the work-order list and dashboard read WorkOrder.status.
+    wo_status = _sync_work_order_status(db, er, changed_by or reviewer_name)
     db.flush()
     return {"execution_record_id": er.id, "review_id": review.id,
-            "compliance_status": er.compliance_status, "review_status": review_status}
+            "compliance_status": er.compliance_status, "review_status": review_status,
+            "work_order_id": er.work_order_id, "work_order_status": wo_status}
 
 
 def approve(db, execution_id, *, organization_id: int, reviewer_name=None, reviewer_id=None,
@@ -168,7 +216,8 @@ def reject(db, execution_id, *, organization_id: int, reviewer_name=None, review
            reviewer_notes=None, changed_by=None, changed_by_user_id=None):
     return _decide(db, execution_id, organization_id=organization_id,
                    review_status="rejected", compliance_status="non_compliant",
-                   item_status="rejected", timeline_event=None, timeline_title="Activity rejected",
+                   item_status="rejected", timeline_event="activity_rejected",
+                   timeline_title="Activity rejected",
                    reviewer_name=reviewer_name, reviewer_id=reviewer_id,
                    reviewer_notes=reviewer_notes,
                    changed_by=changed_by, changed_by_user_id=changed_by_user_id)

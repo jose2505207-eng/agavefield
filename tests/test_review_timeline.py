@@ -170,6 +170,64 @@ def test_request_correction_without_notify_keeps_original_token(client, org_a, d
     assert resolved is not None and resolved.id == s.wo_id
 
 
+def test_approval_closes_the_parent_work_order(client, org_a, db):
+    """A reviewer decision must reach the WorkOrder, not just the record.
+
+    Regression: approving emptied the review queue but the order stayed
+    ``submitted`` forever, so the work-order list and the dashboard's approved
+    counter never moved.
+    """
+    s = seed_submission(db, org_a.org_id)
+    db.expire_all()
+    db.get(WorkOrder, s.wo_id).status = "submitted"
+    db.commit()
+
+    r = client.post(f"/api/review/{s.er_id}/approve", headers=org_a.headers,
+                    json={"reviewer_name": "Ana"}).json()
+    assert r["work_order_status"] == "completed"
+    fresh = SessionLocal()
+    try:
+        assert fresh.get(WorkOrder, s.wo_id).status == "completed"
+    finally:
+        fresh.close()
+    # The order now shows up as closed in the list the dashboard aggregates.
+    rows = client.get("/api/work-orders", headers=org_a.headers).json()
+    assert any(w["id"] == s.wo_id and w["status"] == "completed" for w in rows)
+
+
+def test_correction_reopens_the_parent_work_order(client, org_a, db):
+    s = seed_submission(db, org_a.org_id)
+    db.expire_all()
+    db.get(WorkOrder, s.wo_id).status = "submitted"
+    db.commit()
+
+    r = client.post(f"/api/review/{s.er_id}/request-correction", headers=org_a.headers,
+                    json={"reviewer_notes": "add a photo"}).json()
+    assert r["work_order_status"] == "in_progress"
+
+
+def test_timeline_records_work_orders_without_a_lot(client, org_a, db):
+    """An order with no lot/field used to produce NO timeline rows at all,
+    silently breaking the append-only record."""
+    s = seed_submission(db, org_a.org_id, lot_id=None)
+    client.post(f"/api/review/{s.er_id}/approve", headers=org_a.headers,
+                json={"reviewer_name": "Ana"})
+    feed = client.get("/api/timeline", headers=org_a.headers).json()
+    mine = [e for e in feed if e["related_work_order_id"] == s.wo_id]
+    assert mine, "approval produced no timeline event for a lot-less work order"
+    assert {e["entity_type"] for e in mine} == {"work_order"}
+    assert "activity_approved" in {e["event_type"] for e in mine}
+
+
+def test_audit_feed_lists_the_whole_org_trail(client, org_a, db):
+    s = seed_submission(db, org_a.org_id)
+    client.post(f"/api/review/{s.er_id}/approve", headers=org_a.headers,
+                json={"reviewer_name": "Ana"})
+    rows = client.get("/api/audit", headers=org_a.headers).json()
+    assert {"submit", "approve"} <= {r["action"] for r in rows}
+    assert all(r["entity_type"] and "timestamp" in r for r in rows)
+
+
 def test_timeline_records_lifecycle(client, org_a, db):
     s = seed_submission(db, org_a.org_id)
     client.post(f"/api/review/{s.er_id}/approve", headers=org_a.headers,

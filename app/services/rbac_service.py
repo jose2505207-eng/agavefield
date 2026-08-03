@@ -345,10 +345,11 @@ _NAV_CATALOGUE = [
      "any": ["can_review_work_orders", "can_view_reports", "can_create_work_orders"]},
     {"key": "timeline", "label": "Evidence Timeline", "href": "/timeline",
      "any": ["can_view_reports", "can_view_labor_analytics"]},
+    # NOTE: one nav entry per route. "Labor Analytics" used to be a second entry
+    # pointing at /carbon, so both highlighted at once and Labor Analytics only
+    # ever showed the Carbon placeholder. It returns when it has its own screen.
     {"key": "carbon", "label": "Carbon & Traceability", "href": "/carbon",
      "any": ["can_view_reports", "can_view_labor_analytics"]},
-    {"key": "analytics", "label": "Labor Analytics", "href": "/carbon",
-     "any": ["can_view_labor_analytics"]},
     {"key": "fields", "label": "Fields / Lots", "href": "/fields",
      "any": ["can_view_reports", "can_create_work_orders"]},
     {"key": "catalogs", "label": "Catalogs", "href": "/catalogs",
@@ -357,7 +358,7 @@ _NAV_CATALOGUE = [
      "any": ["can_manage_members", "can_invite_members"]},
     {"key": "invitations", "label": "Invitations", "href": "/organization/invitations",
      "any": ["can_invite_members"]},
-    {"key": "audit", "label": "Audit Trail", "href": "/timeline",
+    {"key": "audit", "label": "Audit Trail", "href": "/audit",
      "any": ["can_export_data", "can_manage_org_settings"]},
     {"key": "settings", "label": "Settings", "href": "/settings", "always": True},
 ]
@@ -829,11 +830,25 @@ def create_invitation(
         except Exception:  # pragma: no cover - defensive; never crash on email
             log.warning("Failed to send invite verification code to %s", inv.invited_email)
         db.flush()
+    # An invite may grant permissions BEYOND its role template (by design —
+    # permissions are per-member). Record the effective set and any elevation,
+    # so a member who ends up more privileged than their role label suggests is
+    # traceable to the invite that granted it.
+    effective = resolve_permissions(role, invited_permissions)
+    template = role_template(role)["permissions"]
+    elevated = sorted(p for p in PERMISSION_FIELDS if effective[p] and not template[p])
+    if elevated:
+        log.warning(
+            "Invitation %s grants %s beyond the %s role template",
+            inv.id, ", ".join(elevated), role,
+        )
     audit_service.log(
         db, entity_type="invitation", entity_id=inv.id, action="invite_created",
         new_values={"role": role, "data_scope": inv.invited_data_scope,
                     "email": inv.invited_email, "max_uses": inv.max_uses,
-                    "verification_required": inv.verification_code_hash is not None},
+                    "verification_required": inv.verification_code_hash is not None,
+                    "permissions": effective,
+                    "elevated_beyond_role": elevated},
         organization_id=organization_id, changed_by=actor,
         changed_by_user_id=created_by_user_id,
     )

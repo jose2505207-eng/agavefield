@@ -399,6 +399,9 @@ class CarbonOverrideRequest(BaseModel):
 class ExecutionRead(BaseModel):
     id: int
     work_order_id: int
+    # Human-facing code (WO-2026-0002) so review screens don't have to show the
+    # raw pk. Populated by the service; None for rows read outside that path.
+    work_order_code: Optional[str] = None
     work_order_item_id: int
     activity_id: Optional[int] = None
     product_id: Optional[int] = None

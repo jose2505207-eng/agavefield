@@ -7,7 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RolePermissionEditor } from "@/components/role-permission-editor";
 import { deactivateOrgUser, forceLogoutOrgUser } from "@/lib/api";
-import { ROLE_LABELS, SCOPE_LABELS, PERMISSION_KEYS, type Member, type PermissionKey } from "@/lib/rbac";
+import {
+  ROLE_LABELS, SCOPE_LABELS, PERMISSION_KEYS, permsDivergeFromRole,
+  type Member, type PermissionKey, type PermissionSet,
+} from "@/lib/rbac";
 
 type FullMember = Member & Record<PermissionKey, boolean>;
 
@@ -87,6 +90,14 @@ export function MemberManagementTable({
           <tbody>
             {members.map((m) => {
               const granted = PERMISSION_KEYS.filter((k) => m[k]).length;
+              // Permissions are stored per member and may legitimately diverge
+              // from the role template (e.g. an invite that granted extras).
+              // Surface that instead of letting a Worker silently hold
+              // reviewer/catalog rights that the role badge doesn't imply.
+              const perms = Object.fromEntries(
+                PERMISSION_KEYS.map((k) => [k, Boolean(m[k])]),
+              ) as PermissionSet;
+              const custom = permsDivergeFromRole(m.role, perms);
               return (
                 <tr key={m.id} className="border-b border-line/60 last:border-0">
                   <td className="py-3 pr-3">
@@ -95,7 +106,19 @@ export function MemberManagementTable({
                   </td>
                   <td className="py-3 pr-3"><Badge variant="agave">{ROLE_LABELS[m.role]}</Badge></td>
                   <td className="py-3 pr-3 text-ink-soft">{SCOPE_LABELS[m.data_scope]}</td>
-                  <td className="py-3 pr-3 text-ink-soft">{granted}/{PERMISSION_KEYS.length}</td>
+                  <td className="py-3 pr-3 text-ink-soft">
+                    <span className="inline-flex items-center gap-1.5">
+                      {granted}/{PERMISSION_KEYS.length}
+                      {custom && (
+                        <Badge
+                          variant="warn"
+                          title={`Custom — differs from the ${ROLE_LABELS[m.role]} role default. Open Edit to review.`}
+                        >
+                          custom
+                        </Badge>
+                      )}
+                    </span>
+                  </td>
                   <td className="py-3 pr-3">
                     <Badge variant={m.is_active ? "ok" : "muted"}>{m.is_active ? "Active" : "Inactive"}</Badge>
                   </td>

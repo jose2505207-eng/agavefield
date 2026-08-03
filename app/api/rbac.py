@@ -183,3 +183,15 @@ def require_ctx_permission(permission: str):
         return ctx
 
     return _dep
+
+
+def require_ctx_any_permission(*permissions: str):
+    """Like :func:`require_ctx_permission` but any ONE of the listed
+    permissions is enough (mirrors the ``any`` rule in the nav catalogue)."""
+
+    def _dep(ctx: TenantContext = Depends(tenant_context)) -> TenantContext:
+        if not any(ctx.has_permission(p) for p in permissions):
+            raise HTTPException(403, f"Missing permission: {' or '.join(permissions)}")
+        return ctx
+
+    return _dep
