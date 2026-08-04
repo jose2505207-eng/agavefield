@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   Images, Leaf, MapPin, MapPinOff, ClipboardList, Send, CheckCircle2,
-  RotateCcw, Sprout, Clock,
+  RotateCcw, Sprout, Clock, Link2, XCircle,
 } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -21,8 +21,12 @@ import { kg } from "@/lib/utils";
 const EVENT_META: Record<string, { icon: any; variant: any; label: string }> = {
   work_order_created: { icon: ClipboardList, variant: "muted", label: "Created" },
   work_order_sent: { icon: Send, variant: "info", label: "Sent" },
+  work_order_link_generated: { icon: Link2, variant: "info", label: "Link sent" },
+  correction_link_sent: { icon: Link2, variant: "warn", label: "Link resent" },
+  work_order_cancelled: { icon: XCircle, variant: "danger", label: "Cancelled" },
   activity_submitted: { icon: Sprout, variant: "warn", label: "Submitted" },
   activity_approved: { icon: CheckCircle2, variant: "ok", label: "Approved" },
+  activity_rejected: { icon: XCircle, variant: "danger", label: "Rejected" },
   correction_requested: { icon: RotateCcw, variant: "warn", label: "Correction" },
 };
 

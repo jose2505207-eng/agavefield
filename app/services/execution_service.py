@@ -33,6 +33,23 @@ from app.services import (
 logger = logging.getLogger("agave.execution")
 
 
+def attach_work_order_codes(db: Session, rows: list) -> list:
+    """Decorate execution records with their parent's human-facing code.
+
+    Read-only and not persisted (``work_order_code`` is not a mapped column) —
+    it exists so review/execution screens can show "WO-2026-0002" instead of a
+    raw pk. Shared by the review queue and the execution board so the two can't
+    drift apart.
+    """
+    codes: dict[int, Optional[str]] = {}
+    for er in rows:
+        if er.work_order_id not in codes:
+            wo = db.get(WorkOrder, er.work_order_id)
+            codes[er.work_order_id] = wo.work_order_code if wo else None
+        er.work_order_code = codes[er.work_order_id]
+    return rows
+
+
 def override_carbon(db: Session, execution_id: int, *, value: float, reason: str,
                     user: str = None, organization_id: int,
                     actor_user_id: int | None = None) -> dict | None:

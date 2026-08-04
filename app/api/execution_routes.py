@@ -36,9 +36,10 @@ def list_executions(
     stmt = stmt.order_by(ExecutionRecord.id.desc()).limit(limit)
     rows = list(db.execute(stmt).scalars().all())
     # Data-scope narrowing (self/team/ranch) on top of the mandatory org filter.
-    return rbac_service.filter_executions_by_scope(
+    visible = rbac_service.filter_executions_by_scope(
         db, ctx.member, rows, is_demo=ctx.is_demo
     )
+    return execution_service.attach_work_order_codes(db, visible)
 
 
 @router.get("/{execution_id}", response_model=ExecutionRead)
@@ -50,7 +51,7 @@ def get_execution(
     er = db.get(ExecutionRecord, execution_id)
     if not er or er.organization_id != ctx.organization_id:
         raise HTTPException(404, "Execution record not found")
-    return er
+    return execution_service.attach_work_order_codes(db, [er])[0]
 
 
 @router.post("/{execution_id}/carbon-override")

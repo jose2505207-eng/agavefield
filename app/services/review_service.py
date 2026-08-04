@@ -66,15 +66,10 @@ def review_queue(
         .scalars()
         .all()
     )
-    # Decorate with the parent's human-facing code (read-only, not persisted) so
-    # the queue can show "WO-2026-0002" instead of a raw pk.
-    codes: dict[int, Optional[str]] = {}
-    for er in rows:
-        if er.work_order_id not in codes:
-            wo = db.get(WorkOrder, er.work_order_id)
-            codes[er.work_order_id] = wo.work_order_code if wo else None
-        er.work_order_code = codes[er.work_order_id]
-    return rows
+    # Show "WO-2026-0002", not a raw pk. Shared with the execution board.
+    from app.services import execution_service
+
+    return execution_service.attach_work_order_codes(db, rows)
 
 
 def _timeline_for_execution(db: Session, er: ExecutionRecord, event_type: str, title: str,

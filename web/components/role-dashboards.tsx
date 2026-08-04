@@ -14,17 +14,19 @@ import { StatusBadge } from "@/components/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/lib/auth";
-import { listWorkOrders } from "@/lib/api";
+import { listWorkOrders, listLots } from "@/lib/api";
 import { DEMO_DASHBOARDS, type DemoWO, type Card as DemoCard } from "@/lib/demo-rbac";
 import type { OrgRole } from "@/lib/rbac";
 
 // Map a live API work order into the display shape used by the tables.
-function toRow(w: any): DemoWO {
+// `lotCode` resolves the FK to the code people actually use in the field
+// ("LOT-01"); without it the column printed a meaningless raw id.
+function toRow(w: any, lotCode?: Map<number, string>): DemoWO {
   return {
     code: w.work_order_code,
     title: w.title,
     status: w.status,
-    lot: w.lot_id ? `Lot ${w.lot_id}` : "—",
+    lot: w.lot_id ? lotCode?.get(w.lot_id) ?? `Lot ${w.lot_id}` : "—",
     assignee: w.assigned_to_email || "—",
     due: w.due_date?.slice(0, 10) || "—",
     evidence: "partial",
@@ -166,8 +168,13 @@ export function RoleBasedDashboard() {
       return;
     }
     setError(false);
-    listWorkOrders()
-      .then((rows: any[]) => setLiveRows(Array.isArray(rows) ? rows.map(toRow) : []))
+    Promise.all([listWorkOrders(), listLots().catch(() => [])])
+      .then(([rows, lots]: [any[], any[]]) => {
+        const lotCode = new Map<number, string>(
+          (Array.isArray(lots) ? lots : []).map((l: any) => [l.id, l.lot_code]),
+        );
+        setLiveRows(Array.isArray(rows) ? rows.map((r) => toRow(r, lotCode)) : []);
+      })
       .catch(() => setError(true));
   }, [loading, isDemo]);
 

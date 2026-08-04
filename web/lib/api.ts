@@ -177,12 +177,18 @@ const UNKNOWN_WEATHER: DashboardData["weather"] = {
 export async function getDashboardData(isDemo: boolean): Promise<DashboardResult> {
   if (isDemo) return { data: DEMO_DASHBOARD, isDemo: true };
 
-  const [status, workOrders, carbon, queue] = await Promise.all([
+  const [status, workOrders, carbon, queue, lots] = await Promise.all([
     apiGet("/api/system/status"),
     apiGet("/api/work-orders"),
     apiGet("/api/carbon/summary"),
     apiGet("/api/review-queue"),
+    // Lot codes are what people use in the field ("LOT-01"); a work order only
+    // carries the FK, so resolve it here rather than printing the raw id.
+    apiGet("/lots").catch(() => [] as Lot[]),
   ]);
+  const lotCode = new Map<number, string>(
+    (Array.isArray(lots) ? (lots as Lot[]) : []).map((l) => [l.id, l.lot_code]),
+  );
 
   let weather = UNKNOWN_WEATHER;
   try {
@@ -207,7 +213,8 @@ export async function getDashboardData(isDemo: boolean): Promise<DashboardResult
     reviewCount: Array.isArray(queue) ? queue.length : 0,
     pendingWorkOrders: wos.filter((w) => OPEN_STATUSES.has(w.status)).slice(0, 6).map((w) => ({
       code: w.work_order_code, title: w.title, status: w.status,
-      lot: w.lot_id ? `Lot ${w.lot_id}` : undefined, due: w.due_date?.slice(0, 10), assignee: w.assigned_to_email,
+      lot: w.lot_id ? lotCode.get(w.lot_id) ?? `Lot ${w.lot_id}` : undefined,
+      due: w.due_date?.slice(0, 10), assignee: w.assigned_to_email,
     })),
     carbon: {
       plannedKg: carbon?.total_planned_kgco2e ?? 0, actualKg: carbon?.total_actual_kgco2e ?? 0,

@@ -99,8 +99,11 @@ function ExecutionCard({ e }: { e: any }) {
     <Card>
       <CardContent className="py-4">
         <div className="flex items-center justify-between gap-2">
+          {/* Lead with the formatted code used everywhere else, not the raw pk. */}
+          <span className="font-mono text-xs text-ink">
+            {e.work_order_code ?? `WO #${e.work_order_id}`}
+          </span>
           <span className="font-mono text-xs text-ink-muted">Exec #{e.id}</span>
-          <span className="text-xs text-ink-muted">WO {e.work_order_id}</span>
         </div>
         <p className="mt-2 line-clamp-2 text-sm text-ink">{e.manual_note || "No note provided"}</p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-muted">
