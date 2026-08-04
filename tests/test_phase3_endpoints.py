@@ -49,6 +49,27 @@ def test_list_executions(db, auth_headers):
     assert filtered and all(r["work_order_id"] == wo["id"] for r in filtered)
 
 
+def test_execution_reads_carry_the_work_order_code(db, auth_headers):
+    """The execution board must show "WO-2026-0001", not a raw pk.
+
+    ``work_order_code`` is decorated onto the ORM rows rather than stored, so
+    every read path has to opt in — the list, the single read, and the review
+    queue all go through execution_service.attach_work_order_codes.
+    """
+    c = _client()
+    wo, _token, er_id = _submit(c, auth_headers)
+    code = wo["work_order_code"]
+
+    rows = c.get("/api/executions", headers=auth_headers).json()
+    assert [r["work_order_code"] for r in rows if r["id"] == er_id] == [code]
+
+    one = c.get(f"/api/executions/{er_id}", headers=auth_headers).json()
+    assert one["work_order_code"] == code
+
+    queue = c.get("/api/review-queue", headers=auth_headers).json()
+    assert [r["work_order_code"] for r in queue if r["id"] == er_id] == [code]
+
+
 def test_completion_data_by_token(db, auth_headers):
     c = _client()
     wo, token, _ = _submit(c, auth_headers)
